@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -143,8 +143,27 @@ export function DiscoverView({
   );
 }
 
+function rankSuggestions(tracks: Track[], rawQuery: string): Track[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return tracks.slice(0, 8);
+  const score = (t: Track) => {
+    const title = t.title.toLowerCase();
+    const artist = t.artist.toLowerCase();
+    const album = t.album.toLowerCase();
+    if (title === q) return 0;
+    if (title.startsWith(q)) return 1;
+    if (title.split(/\s+/).some((w) => w.startsWith(q))) return 2;
+    if (title.includes(q)) return 3;
+    if (artist.startsWith(q)) return 4;
+    if (artist.includes(q)) return 5;
+    if (album.includes(q)) return 6;
+    return 7;
+  };
+  return [...tracks].sort((a, b) => score(a) - score(b)).slice(0, 8);
+}
+
 /* ==========================================================================
-   SEARCH VIEW (JioSaavn, Gaana, YouTube Music-only)
+   SEARCH VIEW (JioSaavn, Gaana, YouTube Music-only + Live Auto-Suggest)
    ========================================================================== */
 export function SearchView({
   favorites,
@@ -163,7 +182,17 @@ export function SearchView({
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
 
+  // Live auto-suggest state
+  const [suggestions, setSuggestions] = useState<Track[]>([]);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+
   const runSearch = async (q: string) => {
+    setSuggestOpen(false);
+    setActiveSuggestIdx(-1);
     setLoading(true);
     setWarning(null);
     try {
@@ -175,32 +204,180 @@ export function SearchView({
     }
   };
 
+  // Close suggestion dropdown when clicking outside
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSuggestOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Debounced live autocomplete (~200ms) with AbortController
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      suggestAbortRef.current?.abort();
+      setSuggestions([]);
+      setSuggestOpen(false);
+      setSuggestLoading(false);
+      setActiveSuggestIdx(-1);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      suggestAbortRef.current?.abort();
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+      setSuggestLoading(true);
+      setSuggestOpen(true);
+
+      searchTracks(trimmed, { limit: 12, signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setSuggestions(rankSuggestions(res.results, trimmed));
+          setActiveSuggestIdx(-1);
+        })
+        .catch(() => {
+          // Aborted or failed; leave existing state untouched
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSuggestLoading(false);
+        });
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [query]);
+
+  // Cancel any in-flight suggest call on unmount
+  useEffect(() => () => suggestAbortRef.current?.abort(), []);
+
   const visible = sourceFilter === 'all' ? results : results.filter((t) => t.source === sourceFilter);
+
+  const handleSelectSuggestion = (track: Track) => {
+    setQuery(track.title);
+    setSuggestOpen(false);
+    setActiveSuggestIdx(-1);
+    onPlayTrack(track, true);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!suggestOpen || suggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveSuggestIdx((i) => (i + 1) % suggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveSuggestIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+    } else if (e.key === 'Escape') {
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+    } else if (e.key === 'Enter' && activeSuggestIdx >= 0 && suggestions[activeSuggestIdx]) {
+      e.preventDefault();
+      handleSelectSuggestion(suggestions[activeSuggestIdx]);
+    }
+  };
 
   return (
     <div className="page-view">
-      <div className="panel-card">
+      <div className="panel-card" style={{ position: 'relative', zIndex: 15 }}>
         <h2 style={{ margin: 0, fontFamily: 'var(--font-display)' }}>Search Music</h2>
         <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
           Aggregating JioSaavn, Gaana, and strict YouTube Music-only (videoCategoryId=10).
         </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void runSearch(query);
-          }}
-          style={{ display: 'flex', gap: 10 }}
-        >
-          <input
-            className="field-input"
-            placeholder="Search Telugu hits, Tollywood OST, Lo-Fi, artists..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <button type="submit" className="pill-btn accent">
-            <Search size={15} /> {loading ? 'Searching...' : 'Search'}
-          </button>
-        </form>
+
+        <div ref={searchWrapRef} className="search-suggest-wrap">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runSearch(query);
+            }}
+            style={{ display: 'flex', gap: 10 }}
+          >
+            <div className="search-input-box">
+              <input
+                className="field-input"
+                placeholder="Type a song, artist, or album (e.g. d)..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onFocus={() => {
+                  if (query.trim() && suggestions.length > 0) setSuggestOpen(true);
+                }}
+                onKeyDown={handleSearchKeyDown}
+                autoComplete="off"
+                aria-autocomplete="list"
+                aria-expanded={suggestOpen}
+                style={{ paddingRight: query ? 36 : 12 }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery('');
+                    setSuggestions([]);
+                    setSuggestOpen(false);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <button type="submit" className="pill-btn accent">
+              <Search size={15} /> {loading ? 'Searching...' : 'Search'}
+            </button>
+          </form>
+
+          {suggestOpen && query.trim().length > 0 && (
+            <div className="search-suggest-dropdown" role="listbox" aria-label="Search suggestions">
+              {suggestLoading && suggestions.length === 0 ? (
+                <div className="suggest-empty">Finding popular matches for &ldquo;{query}&rdquo;...</div>
+              ) : suggestions.length === 0 ? (
+                <div className="suggest-empty">No suggestions found for &ldquo;{query}&rdquo;.</div>
+              ) : (
+                suggestions.map((item, idx) => (
+                  <div
+                    key={`sg-${item.id}`}
+                    role="option"
+                    aria-selected={idx === activeSuggestIdx}
+                    className={`suggest-row ${idx === activeSuggestIdx ? 'active' : ''}`}
+                    onMouseEnter={() => setActiveSuggestIdx(idx)}
+                    onClick={() => handleSelectSuggestion(item)}
+                  >
+                    <img src={item.artworkUrl} alt={item.title} className="suggest-thumb" />
+                    <div className="suggest-meta">
+                      <strong>{item.title}</strong>
+                      <span>
+                        {item.artist} · {item.source.toUpperCase()}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 28, height: 28 }}
+                      title="Fill search & view all results"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setQuery(item.title);
+                        void runSearch(item.title);
+                      }}
+                    >
+                      <Search size={12} />
+                    </button>
+                    <span className="suggest-play-pill">
+                      <Play size={12} fill="currentColor" />
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="chip-grid">
           {(['all', 'jiosaavn', 'gaana', 'youtube', 'spotify', 'demo'] as const).map((src) => (

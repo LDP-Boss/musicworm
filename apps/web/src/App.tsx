@@ -44,7 +44,13 @@ import { ParticleCanvas } from './components/ParticleCanvas';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { DEMO_TRACKS, EQ_PRESETS } from './data/catalog';
 import { DEFAULT_THEME_ID } from './data/themes';
-import { fetchRadioRecommendations, fetchTrackLyrics, subscribeApiDebug } from './lib/api';
+import {
+  fetchRadioRecommendations,
+  fetchTrackLyrics,
+  normalizeTrack,
+  resolveTrackStream,
+  subscribeApiDebug,
+} from './lib/api';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
 import { applyAlbumArtSync } from './lib/colorSync';
 import { loadWallpaperBlob, readJson, writeJson } from './lib/storage';
@@ -231,6 +237,7 @@ export default function App() {
 
   // Room (Listen Together) state — managed inside Settings catalogue
   const roomClientRef = useRef(new ListenTogetherClient());
+  const playRequestRef = useRef(0);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
@@ -325,37 +332,78 @@ export default function App() {
 
   const playTrackNow = useCallback(
     (track: Track, startRadio = false) => {
+      const reqId = ++playRequestRef.current;
       audioEngine.resumeOnUserGesture();
+
+      const prepared = normalizeTrack(track);
+
+      // Immediately update UI to show the selected track at index 0
       setQueue((prev) => {
-        if (startRadio) return [track, ...prev.filter((t) => t.id !== track.id)];
-        return prev.some((t) => t.id === track.id) ? prev : [track, ...prev];
+        if (startRadio) return [prepared, ...prev.filter((t) => t.id !== prepared.id)];
+        return [prepared, ...prev.filter((t) => t.id !== prepared.id)];
       });
       setQueueIndex(0);
-      audioEngine.loadTrack(track, true);
-      setIsPlaying(true);
       setCurrentTime(0);
-      broadcastRoomState(track, true, 0);
-      if (startRadio && autoplayRadio) {
-        void refillRadioIfNeeded(track, 1, 0, true);
+
+      const startPlayback = (resolved: Track) => {
+        if (reqId !== playRequestRef.current) return; // stale click ignored
+        setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
+        audioEngine.loadTrack(resolved, true);
+        setIsPlaying(audioEngine.getIsPlaying());
+        broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
+        if (startRadio && autoplayRadio) {
+          void refillRadioIfNeeded(resolved, 1, 0, true);
+        }
+      };
+
+      if (prepared.streamUrl || prepared.isDemoSynth || prepared.source === 'local') {
+        startPlayback(prepared);
+      } else {
+        setIsPlaying(false);
+        void resolveTrackStream(prepared).then((resolved) => {
+          startPlayback(resolved);
+        });
       }
     },
     [autoplayRadio, broadcastRoomState, refillRadioIfNeeded],
   );
 
+  const loadAndPlayAtIndex = useCallback(
+    (idx: number) => {
+      const rawTrack = queue[idx];
+      if (!rawTrack) return;
+      const reqId = ++playRequestRef.current;
+      audioEngine.resumeOnUserGesture();
+      const prepared = normalizeTrack(rawTrack);
+      setQueueIndex(idx);
+      setCurrentTime(0);
+
+      const start = (resolved: Track) => {
+        if (reqId !== playRequestRef.current) return;
+        setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
+        audioEngine.loadTrack(resolved, true);
+        setIsPlaying(audioEngine.getIsPlaying());
+        broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
+        void refillRadioIfNeeded(resolved, queue.length, idx);
+      };
+
+      if (prepared.streamUrl || prepared.isDemoSynth || prepared.source === 'local') {
+        start(prepared);
+      } else {
+        setIsPlaying(false);
+        void resolveTrackStream(prepared).then(start);
+      }
+    },
+    [queue, broadcastRoomState, refillRadioIfNeeded],
+  );
+
   const handleNext = useCallback(() => {
     if (!queue.length) return;
-    audioEngine.resumeOnUserGesture();
     const nextIdx = shuffle
       ? Math.floor(Math.random() * queue.length)
       : (queueIndex + 1) % queue.length;
-    const nextTrack = queue[nextIdx];
-    setQueueIndex(nextIdx);
-    audioEngine.loadTrack(nextTrack, true);
-    setIsPlaying(true);
-    setCurrentTime(0);
-    broadcastRoomState(nextTrack, true, 0);
-    void refillRadioIfNeeded(nextTrack, queue.length, nextIdx);
-  }, [queue, queueIndex, shuffle, broadcastRoomState, refillRadioIfNeeded]);
+    loadAndPlayAtIndex(nextIdx);
+  }, [queue.length, queueIndex, shuffle, loadAndPlayAtIndex]);
 
   const handlePrev = useCallback(() => {
     audioEngine.resumeOnUserGesture();
@@ -366,13 +414,8 @@ export default function App() {
       return;
     }
     const prevIdx = (queueIndex - 1 + queue.length) % queue.length;
-    const prevTrack = queue[prevIdx];
-    setQueueIndex(prevIdx);
-    audioEngine.loadTrack(prevTrack, true);
-    setIsPlaying(true);
-    setCurrentTime(0);
-    broadcastRoomState(prevTrack, true, 0);
-  }, [currentTime, queueIndex, queue, currentTrack, isPlaying, broadcastRoomState]);
+    loadAndPlayAtIndex(prevIdx);
+  }, [currentTime, queueIndex, queue.length, currentTrack, isPlaying, broadcastRoomState, loadAndPlayAtIndex]);
 
   const togglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -409,6 +452,26 @@ export default function App() {
       } else {
         handleNext();
       }
+    });
+    audioEngine.setOnError((failedTrack, reason) => {
+      setIsPlaying(false);
+      setActiveError({
+        id: `stream-err-${Date.now()}`,
+        title: 'Stream Unavailable',
+        userMessage: `Could not play "${failedTrack.title}" right now. Check your connection or try another result.`,
+        code: 'STREAM_LOAD_ERROR',
+        timestamp: new Date().toLocaleTimeString(),
+        technicalDetails: JSON.stringify(
+          {
+            trackId: failedTrack.id,
+            source: failedTrack.source,
+            streamUrl: failedTrack.streamUrl ?? null,
+            reason,
+          },
+          null,
+          2,
+        ),
+      });
     });
   }, [repeat, handleNext]);
 
@@ -731,15 +794,7 @@ export default function App() {
                 onToggleShuffle={() => setShuffle((v) => !v)}
                 onToggleRepeat={() => setRepeat((v) => !v)}
                 onToggleAutoplay={() => setAutoplayRadio((v) => !v)}
-                onJumpToIndex={(idx) => {
-                  const t = queue[idx];
-                  if (!t) return;
-                  audioEngine.resumeOnUserGesture();
-                  setQueueIndex(idx);
-                  audioEngine.loadTrack(t, true);
-                  setIsPlaying(true);
-                  setCurrentTime(0);
-                }}
+                onJumpToIndex={(idx) => loadAndPlayAtIndex(idx)}
                 onMoveQueueItem={(from, to) => {
                   if (to < 0 || to >= queue.length) return;
                   setQueue((prev) => {

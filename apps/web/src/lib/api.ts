@@ -7,8 +7,36 @@ import type {
 } from '@have-n/shared';
 import { DEMO_TRACKS, getDemoLyricsForTrack } from '../data/catalog';
 
-const API_BASE =
-  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api';
+const DEFAULT_PUBLIC_API = 'https://musicworm.onrender.com';
+
+export const API_BASE = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ||
+  (import.meta.env.DEV ? '/api' : DEFAULT_PUBLIC_API)
+).replace(/\/$/, '');
+
+const PUBLIC_STREAM_BASE = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || DEFAULT_PUBLIC_API
+).replace(/\/$/, '');
+
+export function normalizeStreamUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/proxy/audio')) {
+    return `${PUBLIC_STREAM_BASE}${trimmed}`;
+  }
+  if (trimmed.startsWith('/api/proxy/audio')) {
+    return `${PUBLIC_STREAM_BASE}${trimmed.replace(/^\/api/, '')}`;
+  }
+  return trimmed;
+}
+
+export function normalizeTrack(track: Track): Track {
+  const normalizedStream = normalizeStreamUrl(track.streamUrl);
+  return normalizedStream !== track.streamUrl
+    ? { ...track, streamUrl: normalizedStream }
+    : track;
+}
 
 type DebugListener = (entry: ApiDebugEntry) => void;
 const debugListeners = new Set<DebugListener>();
@@ -22,16 +50,29 @@ function emitDebug(entry: ApiDebugEntry) {
   for (const fn of debugListeners) fn(entry);
 }
 
-async function fetchJsonWithLog<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchJsonWithLog<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
   const url = `${API_BASE}${path}`;
   const start = performance.now();
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const timeoutMs = init?.timeoutMs ?? 8000;
+  const externalSignal = init?.signal;
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(url, { ...init, signal: controller.signal }).finally(() =>
-      clearTimeout(timer),
-    );
+    const res = await fetch(url, { ...init, signal: controller.signal });
     const latencyMs = Math.round(performance.now() - start);
     const cache = res.headers.get('X-Cache') ?? undefined;
     const json = (await res.json()) as T;
@@ -49,25 +90,40 @@ async function fetchJsonWithLog<T>(path: string, init?: RequestInit): Promise<T>
     return json;
   } catch (err) {
     const latencyMs = Math.round(performance.now() - start);
-    emitDebug({
-      id,
-      timestamp: new Date().toLocaleTimeString(),
-      method: init?.method ?? 'GET',
-      url,
-      status: 0,
-      latencyMs,
-      error: (err as Error).message,
-    });
+    if (!externalSignal?.aborted) {
+      emitDebug({
+        id,
+        timestamp: new Date().toLocaleTimeString(),
+        method: init?.method ?? 'GET',
+        url,
+        status: 0,
+        latencyMs,
+        error: (err as Error).message,
+      });
+    }
     throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
-export async function searchTracks(query: string): Promise<SearchResponse> {
+export async function searchTracks(
+  query: string,
+  options?: { limit?: number; signal?: AbortSignal },
+): Promise<SearchResponse> {
+  const limit = options?.limit ?? 18;
   try {
-    return await fetchJsonWithLog<SearchResponse>(
-      `/search?q=${encodeURIComponent(query)}&limit=18`,
+    const data = await fetchJsonWithLog<SearchResponse>(
+      `/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+      { signal: options?.signal, timeoutMs: 8000 },
     );
-  } catch {
+    return {
+      ...data,
+      results: (data.results ?? []).map(normalizeTrack),
+    };
+  } catch (err) {
+    if (options?.signal?.aborted) throw err;
     const q = query.trim().toLowerCase();
     const results = q
       ? DEMO_TRACKS.filter(
@@ -81,20 +137,84 @@ export async function searchTracks(query: string): Promise<SearchResponse> {
       : DEMO_TRACKS;
     return {
       query,
-      results: results.length ? results : DEMO_TRACKS,
+      results,
       sources: {
         jiosaavn: 0,
         gaana: 0,
         youtube: 0,
         spotify: 0,
         local: 0,
-        demo: results.length || DEMO_TRACKS.length,
+        demo: results.length,
       },
       cached: false,
-      warnings: ['API router offline — serving built-in opplayer demo catalog.'],
+      warnings: ['API router offline — serving matching built-in opplayer catalog.'],
       latencyMs: 0,
     };
   }
+}
+
+/**
+ * Ensures any selected non-demo track has a real, full backend streamUrl
+ * before playback. Queries /stream first, then falls back to /search lookup
+ * by title + artist (e.g. for YouTube/Spotify/album tracks without direct audio URLs).
+ */
+export async function resolveTrackStream(track: Track): Promise<Track> {
+  const normalized = normalizeTrack(track);
+  if (normalized.isDemoSynth || normalized.source === 'local' || normalized.streamUrl) {
+    return normalized;
+  }
+
+  // 1. Try /stream endpoint
+  try {
+    const res = await fetchJsonWithLog<{
+      streamUrl?: string | null;
+      isDemoSynth?: boolean;
+      synthPreset?: Track['synthPreset'];
+    }>(`/stream?id=${encodeURIComponent(normalized.sourceId || normalized.id)}`, {
+      timeoutMs: 6500,
+    });
+    if (res.streamUrl) {
+      return {
+        ...normalized,
+        streamUrl: normalizeStreamUrl(res.streamUrl),
+        isDemoSynth: false,
+      };
+    }
+    if (res.isDemoSynth) {
+      return {
+        ...normalized,
+        isDemoSynth: true,
+        synthPreset: res.synthPreset ?? normalized.synthPreset,
+      };
+    }
+  } catch {
+    // Continue to /search resolution below
+  }
+
+  // 2. Fallback: search for a playable stream matching this track's title & artist
+  try {
+    const lookup = `${normalized.title} ${normalized.artist}`.trim();
+    const res = await fetchJsonWithLog<SearchResponse>(
+      `/search?q=${encodeURIComponent(lookup)}&limit=8`,
+      { timeoutMs: 7500 },
+    );
+    const titleLower = normalized.title.toLowerCase();
+    const playable = (res.results ?? []).map(normalizeTrack).filter((t) => Boolean(t.streamUrl));
+    const exact = playable.find((t) => t.title.toLowerCase() === titleLower);
+    const match = exact ?? playable[0];
+    if (match?.streamUrl) {
+      return {
+        ...normalized,
+        streamUrl: match.streamUrl,
+        duration: normalized.duration || match.duration,
+        isDemoSynth: false,
+      };
+    }
+  } catch {
+    // No live stream found
+  }
+
+  return normalized;
 }
 
 export async function fetchTrackLyrics(track: Track): Promise<LyricsResponse> {
@@ -127,7 +247,11 @@ export async function fetchRadioRecommendations(seed: Track, limit = 8): Promise
       artist: seed.artist,
       limit: String(limit),
     });
-    return await fetchJsonWithLog<RadioResponse>(`/radio?${params.toString()}`);
+    const res = await fetchJsonWithLog<RadioResponse>(`/radio?${params.toString()}`);
+    return {
+      ...res,
+      tracks: (res.tracks ?? []).map(normalizeTrack),
+    };
   } catch {
     const others = DEMO_TRACKS.filter((t) => t.id !== seed.id);
     const sameLang = others.filter((t) => t.language === seed.language);

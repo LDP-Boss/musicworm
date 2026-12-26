@@ -1,5 +1,6 @@
 import type { CrossfadeSettings, EqualizerSettings, Track, VibrationIntensity } from '@have-n/shared';
 import { EQ_BAND_FREQS, EQ_BAND_TYPES } from '../data/catalog';
+import { normalizeStreamUrl } from './api';
 
 export interface AudioFrameStats {
   bass: number; // 0..1
@@ -69,6 +70,7 @@ class OpplayerAudioEngine {
   private synthStep = 0;
   private volume = 0.78;
   private lastVibrateMs = 0;
+  private onPlaybackError: ((track: Track, reason: string) => void) | null = null;
   private eqSettings: EqualizerSettings = {
     enabled: true,
     preset: 'Flat',
@@ -160,6 +162,10 @@ class OpplayerAudioEngine {
 
   public setOnEnded(cb: () => void) {
     this.getMediaElement().onended = cb;
+  }
+
+  public setOnError(cb: (track: Track, reason: string) => void) {
+    this.onPlaybackError = cb;
   }
 
   public setVolume(v: number) {
@@ -257,35 +263,61 @@ class OpplayerAudioEngine {
     this.currentTrack = track;
     this.synthTimeOffset = 0;
 
-    if (track.streamUrl && !track.isDemoSynth) {
+    const resolvedUrl = normalizeStreamUrl(track.streamUrl);
+
+    if (resolvedUrl) {
+      // Real audio stream (online proxy URL or local blob URL)
       this.usingSynth = false;
       const el = this.getMediaElement();
+      el.pause();
       el.crossOrigin = 'anonymous';
-      if (el.src !== track.streamUrl) {
-        el.src = track.streamUrl;
+      if (el.src !== resolvedUrl) {
+        el.src = resolvedUrl;
       }
+      el.load();
       el.currentTime = 0;
+
       if (autoPlay) {
         this.attachMediaElementToGraph();
         this.resumeOnUserGesture();
         if (fadeIn) this.applyFadeIn();
-        void el.play().catch(() => {
-          // Stream blocked or aborted
-        });
         this.isPlaying = true;
+        void el.play().catch((err: unknown) => {
+          this.isPlaying = false;
+          const msg = err instanceof Error ? err.message : 'Unable to play stream';
+          this.onPlaybackError?.(track, msg);
+        });
       } else {
         this.isPlaying = false;
       }
-    } else {
+      return;
+    }
+
+    if (track.isDemoSynth) {
+      // Built-in demo synth ONLY when explicitly marked as a demo track
       this.usingSynth = true;
       const el = this.getMediaElement();
       el.pause();
+      el.removeAttribute('src');
+      el.load();
       if (autoPlay) {
         this.play();
         if (fadeIn) this.applyFadeIn();
       } else {
         this.isPlaying = false;
       }
+      return;
+    }
+
+    // Real track with no streamUrl available — do NOT silently swap to demo music!
+    this.usingSynth = false;
+    const el = this.getMediaElement();
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+    this.isPlaying = false;
+    if (autoPlay) {
+      this.onPlaybackError?.(track, 'No playable audio stream URL returned for this track.');
     }
   }
 
