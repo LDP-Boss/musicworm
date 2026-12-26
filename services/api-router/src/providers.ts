@@ -3,6 +3,7 @@ import { FALLBACK_CATALOG, FALLBACK_LYRICS } from './catalog.js';
 import { deduplicateTracks, parseLrc } from './cache.js';
 
 const env = process.env;
+const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
 
 function safeFetch(url: string, init: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
   const controller = new AbortController();
@@ -57,7 +58,7 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
       album: decodeHtml(item.album?.name || 'Single'),
       duration: Number(item.duration ?? 0),
       artworkUrl: img,
-      streamUrl: dl ? `/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
+      streamUrl: dl ? `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
       language: item.language,
       year: item.year ? Number(item.year) : undefined,
       explicit: item.explicitContent,
@@ -92,7 +93,7 @@ export async function searchGaana(query: string, limit = 8): Promise<Track[]> {
     album: t.album ?? 'Single',
     duration: Number(t.duration ?? 0),
     artworkUrl: t.artwork ?? '',
-    streamUrl: t.stream_url ? `/proxy/audio?url=${encodeURIComponent(t.stream_url)}` : undefined,
+    streamUrl: t.stream_url ? `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(t.stream_url)}` : undefined,
     language: t.language,
   }));
 }

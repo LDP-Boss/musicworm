@@ -16,6 +16,7 @@ import {
 } from './providers.js';
 
 const app = new Hono();
+const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
 const cache = new TtlCache(Number(process.env.CACHE_TTL_MS || 300_000));
 
 const allowedOrigins = (
@@ -176,7 +177,7 @@ app.get('/stream', async (c) => {
   if (rawUrl) {
     return c.json({
       trackId,
-      streamUrl: `/proxy/audio?url=${encodeURIComponent(rawUrl)}`,
+      streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(rawUrl)}`,
       corsMode: 'anonymous',
       acceptRanges: true,
     });
