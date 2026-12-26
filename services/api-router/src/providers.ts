@@ -1,0 +1,422 @@
+import type { LyricLine, LyricsResponse, Track } from '@have-n/shared';
+import { FALLBACK_CATALOG, FALLBACK_LYRICS } from './catalog.js';
+import { deduplicateTracks, parseLrc } from './cache.js';
+
+const env = process.env;
+
+function safeFetch(url: string, init: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+function decodeHtml(str: string): string {
+  return str
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]> {
+  const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
+  const url = `${base}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
+  const res = await safeFetch(url);
+  if (!res.ok) throw new Error(`JioSaavn HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    data?: {
+      results?: Array<{
+        id: string;
+        name: string;
+        album?: { name?: string };
+        duration?: number;
+        language?: string;
+        year?: string;
+        explicitContent?: boolean;
+        url?: string;
+        artists?: { primary?: Array<{ name: string }> };
+        image?: Array<{ quality?: string; url?: string }>;
+        downloadUrl?: Array<{ quality?: string; url?: string }>;
+      }>;
+    };
+  };
+  const items = data.data?.results ?? [];
+  return items.map((item) => {
+    const img = item.image?.[item.image.length - 1]?.url ?? '';
+    const dl =
+      item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
+      item.downloadUrl?.[item.downloadUrl.length - 1]?.url;
+    return {
+      id: `jio-${item.id}`,
+      sourceId: item.id,
+      source: 'jiosaavn',
+      title: decodeHtml(item.name || 'Untitled'),
+      artist:
+        item.artists?.primary?.map((a) => decodeHtml(a.name)).join(', ') || 'Unknown Artist',
+      album: decodeHtml(item.album?.name || 'Single'),
+      duration: Number(item.duration ?? 0),
+      artworkUrl: img,
+      streamUrl: dl ? `/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
+      language: item.language,
+      year: item.year ? Number(item.year) : undefined,
+      explicit: item.explicitContent,
+      externalUrl: item.url,
+    };
+  });
+}
+
+export async function searchGaana(query: string, limit = 8): Promise<Track[]> {
+  const base = env.GAANA_API_BASE;
+  if (!base) return [];
+  const res = await safeFetch(`${base}/search?query=${encodeURIComponent(query)}&limit=${limit}`);
+  if (!res.ok) throw new Error(`Gaana HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    tracks?: Array<{
+      id: string;
+      title: string;
+      artists?: string;
+      album?: string;
+      duration?: number;
+      artwork?: string;
+      stream_url?: string;
+      language?: string;
+    }>;
+  };
+  return (data.tracks ?? []).map((t) => ({
+    id: `gaana-${t.id}`,
+    sourceId: t.id,
+    source: 'gaana',
+    title: t.title,
+    artist: t.artists ?? 'Unknown Artist',
+    album: t.album ?? 'Single',
+    duration: Number(t.duration ?? 0),
+    artworkUrl: t.artwork ?? '',
+    streamUrl: t.stream_url ? `/proxy/audio?url=${encodeURIComponent(t.stream_url)}` : undefined,
+    language: t.language,
+  }));
+}
+
+export async function searchYouTubeMusic(query: string, limit = 8): Promise<Track[]> {
+  const key = env.YOUTUBE_API_KEY;
+  if (!key) return [];
+  // Strict music-only search: type=video & videoCategoryId=10
+  const params = new URLSearchParams({
+    part: 'snippet',
+    type: 'video',
+    videoCategoryId: '10',
+    maxResults: String(limit),
+    q: query,
+    key,
+  });
+  const res = await safeFetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`);
+  if (!res.ok) throw new Error(`YouTube HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    items?: Array<{
+      id?: { videoId?: string };
+      snippet?: {
+        title?: string;
+        channelTitle?: string;
+        thumbnails?: { high?: { url?: string }; medium?: { url?: string } };
+      };
+    }>;
+  };
+  return (data.items ?? [])
+    .filter((i) => i.id?.videoId)
+    .map((i) => {
+      const videoId = i.id!.videoId!;
+      return {
+        id: `yt-${videoId}`,
+        sourceId: videoId,
+        source: 'youtube',
+        title: decodeHtml(i.snippet?.title ?? 'YouTube Track'),
+        artist: decodeHtml(i.snippet?.channelTitle ?? 'YouTube Music'),
+        album: 'YouTube Music',
+        duration: 210,
+        artworkUrl:
+          i.snippet?.thumbnails?.high?.url ?? i.snippet?.thumbnails?.medium?.url ?? '',
+        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+      };
+    });
+}
+
+let spotifyTokenCache: { token: string; expiresAt: number } | null = null;
+
+async function getSpotifyAppToken(): Promise<string | null> {
+  const id = env.SPOTIFY_CLIENT_ID;
+  const secret = env.SPOTIFY_CLIENT_SECRET;
+  if (!id || !secret) return null;
+  if (spotifyTokenCache && Date.now() < spotifyTokenCache.expiresAt) {
+    return spotifyTokenCache.token;
+  }
+  const creds = Buffer.from(`${id}:${secret}`).toString('base64');
+  const res = await safeFetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${creds}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { access_token: string; expires_in: number };
+  spotifyTokenCache = {
+    token: data.access_token,
+    expiresAt: Date.now() + (data.expires_in - 60) * 1000,
+  };
+  return data.access_token;
+}
+
+export async function searchSpotifyMetadata(query: string, limit = 6): Promise<Track[]> {
+  const token = await getSpotifyAppToken();
+  if (!token) return [];
+  const res = await safeFetch(
+    `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=${limit}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!res.ok) {
+    // Gracefully handle Development Mode / rate-limit errors
+    throw new Error(`Spotify HTTP ${res.status} (check Development Mode allowlist)`);
+  }
+  const data = (await res.json()) as {
+    tracks?: {
+      items?: Array<{
+        id: string;
+        name: string;
+        duration_ms: number;
+        explicit?: boolean;
+        external_urls?: { spotify?: string };
+        artists?: Array<{ name: string }>;
+        album?: { name: string; release_date?: string; images?: Array<{ url: string }> };
+      }>;
+    };
+  };
+  return (data.tracks?.items ?? []).map((t) => ({
+    id: `sp-${t.id}`,
+    sourceId: t.id,
+    source: 'spotify',
+    title: t.name,
+    artist: t.artists?.map((a) => a.name).join(', ') ?? 'Unknown Artist',
+    album: t.album?.name ?? 'Single',
+    duration: Math.round((t.duration_ms ?? 0) / 1000),
+    artworkUrl: t.album?.images?.[0]?.url ?? '',
+    year: t.album?.release_date ? Number(t.album.release_date.slice(0, 4)) : undefined,
+    explicit: t.explicit,
+    externalUrl: t.external_urls?.spotify,
+  }));
+}
+
+export async function fetchLastFmSimilar(title: string, artist: string, limit = 6): Promise<string[]> {
+  const key = env.LASTFM_API_KEY;
+  if (!key) return [];
+  const url = `https://ws.audioscrobbler.com/2.0/?method=track.getSimilar&artist=${encodeURIComponent(
+    artist,
+  )}&track=${encodeURIComponent(title)}&api_key=${encodeURIComponent(key)}&format=json&limit=${limit}`;
+  const res = await safeFetch(url);
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    similartracks?: { track?: Array<{ name: string; artist?: { name?: string } }> };
+  };
+  return (data.similartracks?.track ?? []).map((t) => `${t.name} ${t.artist?.name ?? ''}`.trim());
+}
+
+export async function fetchLyrics(
+  title: string,
+  artist: string,
+  duration?: number,
+  trackId?: string,
+): Promise<LyricsResponse> {
+  // 1. Check LRCLIB first (free, time-synced .lrc)
+  try {
+    const params = new URLSearchParams({
+      track_name: title,
+      artist_name: artist,
+    });
+    if (duration && duration > 0) params.set('duration', String(Math.round(duration)));
+    const res = await safeFetch(`https://lrclib.net/api/get?${params.toString()}`, {
+      headers: { 'User-Agent': 'MusicWorm/1.1.0 (https://musicworm.app)' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        syncedLyrics?: string;
+        plainLyrics?: string;
+        instrumental?: boolean;
+      };
+      if (data.syncedLyrics) {
+        return {
+          trackId,
+          title,
+          artist,
+          source: 'lrclib',
+          synced: true,
+          lines: parseLrc(data.syncedLyrics),
+          plainLyrics: data.plainLyrics,
+          instrumental: Boolean(data.instrumental),
+        };
+      }
+      if (data.plainLyrics) {
+        const plainLines: LyricLine[] = data.plainLyrics
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((text, idx) => ({ time: idx * 6, text }));
+        return {
+          trackId,
+          title,
+          artist,
+          source: 'lrclib',
+          synced: false,
+          lines: plainLines,
+          plainLyrics: data.plainLyrics,
+        };
+      }
+    }
+  } catch {
+    // Fall through to Genius / demo lyrics
+  }
+
+  // 2. Genius fallback (search metadata reference if token provided)
+  if (env.GENIUS_ACCESS_TOKEN) {
+    try {
+      const res = await safeFetch(
+        `https://api.genius.com/search?q=${encodeURIComponent(`${title} ${artist}`)}`,
+        { headers: { Authorization: `Bearer ${env.GENIUS_ACCESS_TOKEN}` } },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          response?: { hits?: Array<{ result?: { full_title?: string; url?: string } }> };
+        };
+        const hit = data.response?.hits?.[0]?.result;
+        if (hit) {
+          return {
+            trackId,
+            title,
+            artist,
+            source: 'genius',
+            synced: false,
+            lines: [
+              { time: 0, text: `Genius match: ${hit.full_title ?? title}` },
+              { time: 8, text: `Open full lyrics at ${hit.url ?? 'genius.com'}` },
+            ],
+            plainLyrics: hit.url,
+          };
+        }
+      }
+    } catch {
+      // Fall through to demo lyrics
+    }
+  }
+
+  // 3. Built-in demo fallback lyrics
+  const preset = trackId && FALLBACK_LYRICS[trackId];
+  if (preset) {
+    return {
+      trackId,
+      title,
+      artist,
+      source: 'demo',
+      synced: true,
+      lines: preset,
+    };
+  }
+
+  return {
+    trackId,
+    title,
+    artist,
+    source: 'demo',
+    synced: true,
+    lines: [
+      { time: 0, text: `Now playing — ${title}` },
+      { time: 6, text: `Performed by ${artist}` },
+      { time: 14, text: 'Syncing atmosphere with LRCLIB...' },
+      { time: 24, text: 'No time-synced lyrics found yet for this track' },
+      { time: 34, text: 'Enjoy the beat-synced visual sanctuary' },
+    ],
+  };
+}
+
+export function searchFallbackCatalog(query: string): Track[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return FALLBACK_CATALOG;
+  const matched = FALLBACK_CATALOG.filter(
+    (t) =>
+      t.title.toLowerCase().includes(q) ||
+      t.artist.toLowerCase().includes(q) ||
+      t.album.toLowerCase().includes(q) ||
+      (t.language ?? '').toLowerCase().includes(q) ||
+      (t.genre ?? '').toLowerCase().includes(q),
+  );
+  return matched.length ? matched : FALLBACK_CATALOG.slice(0, 6);
+}
+
+export async function lookupMusicBrainz(title: string, artist: string) {
+  const ua = env.MUSICBRAINZ_USER_AGENT || 'MusicWorm/1.1.0 (contact@musicworm.app)';
+  const query = encodeURIComponent(`recording:"${title}" AND artist:"${artist}"`);
+  const res = await safeFetch(
+    `https://musicbrainz.org/ws/2/recording/?query=${query}&fmt=json&limit=3`,
+    { headers: { 'User-Agent': ua } },
+  );
+  if (!res.ok) throw new Error(`MusicBrainz HTTP ${res.status}`);
+  const data = (await res.json()) as {
+    recordings?: Array<{
+      id: string;
+      title: string;
+      length?: number;
+      'artist-credit'?: Array<{ name: string }>;
+      releases?: Array<{ id: string; title: string; date?: string }>;
+    }>;
+  };
+  return (data.recordings ?? []).map((r) => {
+    const release = r.releases?.[0];
+    return {
+      recordingId: r.id,
+      title: r.title,
+      artist: r['artist-credit']?.map((a) => a.name).join(', ') ?? artist,
+      album: release?.title ?? 'Unknown Album',
+      year: release?.date ? Number(release.date.slice(0, 4)) : undefined,
+      duration: r.length ? Math.round(r.length / 1000) : undefined,
+      artworkUrl: release
+        ? `https://coverartarchive.org/release/${release.id}/front-500`
+        : undefined,
+    };
+  });
+}
+
+export async function buildRadioQueue(
+  seedTitle: string,
+  seedArtist: string,
+  seedId: string,
+  limit = 10,
+): Promise<{ tracks: Track[]; sourcesUsed: string[] }> {
+  const sourcesUsed: string[] = [];
+  const candidates: Track[] = [];
+
+  const [similarNames, saavnRes] = await Promise.allSettled([
+    fetchLastFmSimilar(seedTitle, seedArtist, 6),
+    searchJioSaavn(`${seedArtist} ${seedTitle}`, 6),
+  ]);
+
+  if (similarNames.status === 'fulfilled' && similarNames.value.length) {
+    sourcesUsed.push('lastfm');
+    const resolved = await Promise.allSettled(
+      similarNames.value.slice(0, 5).map((q) => searchJioSaavn(q, 1)),
+    );
+    for (const r of resolved) {
+      if (r.status === 'fulfilled') candidates.push(...r.value);
+    }
+  }
+
+  if (saavnRes.status === 'fulfilled' && saavnRes.value.length) {
+    sourcesUsed.push('jiosaavn');
+    candidates.push(...saavnRes.value);
+  }
+
+  // Always top up with fallback catalog so radio never returns empty offline/without keys
+  if (candidates.length < limit) {
+    sourcesUsed.push('catalog-radio');
+    candidates.push(...FALLBACK_CATALOG.filter((t) => t.id !== seedId));
+  }
+
+  const deduped = deduplicateTracks(candidates).filter((t) => t.id !== seedId);
+  return { tracks: deduped.slice(0, limit), sourcesUsed };
+}

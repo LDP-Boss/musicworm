@@ -1,0 +1,26 @@
+{
+  "name": "music-worm",
+  "private": true,
+  "version": "1.1.0",
+  "description": "Music Worm (com.musicworm.player) — Cross-platform music streaming & local player",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@have-n/web",
+    "dev:api": "npm run dev --workspace=@have-n/api-router",
+    "dev:all": "node scripts/dev.mjs",
+    "build": "npm run build --workspace=@have-n/shared && npm run build --workspace=@have-n/api-router && npm run build --workspace=@have-n/web",
+    "build:web": "npm run build --workspace=@have-n/web",
+    "build:api": "npm run build --workspace=@have-n/api-router",
+    "typecheck": "npm run typecheck --workspace=@have-n/shared && npm run typecheck --workspace=@have-n/api-router && npm run typecheck --workspace=@have-n/web",
+    "tauri:dev": "npm run tauri:dev --workspace=@have-n/web",
+    "tauri:build": "npm run tauri:build --workspace=@have-n/web",
+    "cap:sync": "npm run cap:sync --workspace=@have-n/web"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

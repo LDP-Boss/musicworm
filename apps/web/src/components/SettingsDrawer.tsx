@@ -1,0 +1,758 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  Cloud,
+  Disc,
+  Download,
+  Link2,
+  Palette,
+  Pause,
+  Play,
+  RotateCcw,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Upload,
+  User,
+  Vibrate,
+  X,
+} from 'lucide-react';
+import type {
+  AppearanceSettings,
+  AudioQuality,
+  BackgroundStyle,
+  ConnectedService,
+  DownloadItem,
+  EqualizerSettings,
+  ParticlePreset,
+  PlayerStyle,
+  VibrationIntensity,
+} from '@have-n/shared';
+import { THEMES } from '../data/themes';
+import { EQ_BAND_LABELS, EQ_PRESETS } from '../data/catalog';
+import { checkApiHealth } from '../lib/api';
+import { audioEngine } from '../lib/audioEngine';
+import {
+  clearWallpaperBlobs,
+  estimateStorageUsage,
+  formatBytes,
+  saveWallpaperBlob,
+} from '../lib/storage';
+import { type AuthSession, SUPABASE_CONFIGURED } from '../lib/supabase';
+
+export type SettingsTab = 'appearance' | 'equalizer' | 'apis' | 'storage' | 'account';
+
+interface Props {
+  open: boolean;
+  initialTab: SettingsTab;
+  onClose: () => void;
+
+  appearance: AppearanceSettings;
+  equalizer: EqualizerSettings;
+  defaultAppearance: AppearanceSettings;
+  defaultEqualizer: EqualizerSettings;
+  onApplySettings: (next: {
+    appearance: AppearanceSettings;
+    equalizer: EqualizerSettings;
+  }) => void;
+  onPreviewAppearance: (next: AppearanceSettings) => void;
+  onLiveEqualizerChange: (next: EqualizerSettings) => void;
+  onWallpaperUploaded: (url: string | null, patch: Partial<AppearanceSettings['wallpaper']>) => void;
+
+  downloads: DownloadItem[];
+  services: ConnectedService[];
+  session: AuthSession;
+
+  onToggleDownloadPause: (id: string) => void;
+  onRemoveDownload: (id: string) => void;
+  onToggleService: (id: ConnectedService['id']) => void;
+  onSignInDemo: (mode: 'email' | 'google' | 'otp' | 'guest', email?: string) => void;
+  onTriggerErrorTest: () => void;
+}
+
+const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  { id: 'appearance', label: 'Appearance Studio', icon: <Palette size={14} /> },
+  { id: 'equalizer', label: 'Equalizer', icon: <Sliders size={14} /> },
+  { id: 'apis', label: 'Connected APIs', icon: <Link2 size={14} /> },
+  { id: 'storage', label: 'Downloads & Storage', icon: <Download size={14} /> },
+  { id: 'account', label: 'Account', icon: <User size={14} /> },
+];
+
+const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
+  { id: 'classic-glow', name: 'Classic Glow', desc: 'Centered glowing art + neon progress line + lyrics' },
+  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Rotating circular vinyl disc with tonearm' },
+  { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
+  { id: 'minimal-card', name: 'Minimal Card', desc: 'Horizontal glass card with live waveform' },
+  { id: 'immersive-full-bleed', name: 'Immersive Full-Bleed', desc: 'Stretched cover background with frosted controls' },
+];
+
+export function SettingsDrawer(props: Props) {
+  const { open, initialTab, onClose } = props;
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [draftAppearance, setDraftAppearance] = useState(props.appearance);
+  const [draftEq, setDraftEq] = useState(props.equalizer);
+
+  const [themeQuery, setThemeQuery] = useState('');
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [authEmail, setAuthEmail] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [apiHealthMsg, setApiHealthMsg] = useState<string | null>(null);
+
+  const [downloadQuality, setDownloadQuality] = useState<AudioQuality>('320kbps');
+  const [wifiOnly, setWifiOnly] = useState(true);
+  const [storageStats, setStorageStats] = useState({ usedBytes: 0, quotaBytes: 0 });
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setDraftAppearance(props.appearance);
+      setDraftEq(props.equalizer);
+      void estimateStorageUsage().then(setStorageStats);
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const filteredThemes = useMemo(() => {
+    const q = themeQuery.trim().toLowerCase();
+    return [...THEMES]
+      .sort((a, b) => a.popularity - b.popularity)
+      .filter(
+        (t) =>
+          !q ||
+          t.name.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q) ||
+          t.tags.some((tag) => tag.includes(q)),
+      );
+  }, [themeQuery]);
+
+  if (!open) return null;
+
+  const updateAppearanceLive = (updater: (prev: AppearanceSettings) => AppearanceSettings) => {
+    setDraftAppearance((prev) => {
+      const next = updater(prev);
+      props.onPreviewAppearance(next);
+      return next;
+    });
+  };
+
+  const handleWallpaperUpload = async (file: File) => {
+    const kind: 'image' | 'gif' | 'video' = file.type.startsWith('video/')
+      ? 'video'
+      : file.type === 'image/gif'
+        ? 'gif'
+        : 'image';
+    const id = `wp-${Date.now()}`;
+    await saveWallpaperBlob({
+      id,
+      name: file.name,
+      mimeType: file.type,
+      kind,
+      blob: file,
+      createdAt: Date.now(),
+    });
+    const url = URL.createObjectURL(file);
+    const patch = { enabled: true, id, name: file.name, mimeType: file.type, kind };
+    updateAppearanceLive((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, ...patch } }));
+    props.onWallpaperUploaded(url, patch);
+    void estimateStorageUsage().then(setStorageStats);
+  };
+
+  const handleApply = () => {
+    props.onApplySettings({
+      appearance: draftAppearance,
+      equalizer: draftEq,
+    });
+    onClose();
+  };
+
+  const handleCancel = () => {
+    // Revert live preview back to committed values
+    props.onPreviewAppearance(props.appearance);
+    props.onLiveEqualizerChange(props.equalizer);
+    onClose();
+  };
+
+  const handleReset = () => {
+    setDraftAppearance(props.defaultAppearance);
+    setDraftEq(props.defaultEqualizer);
+    props.onPreviewAppearance(props.defaultAppearance);
+    props.onLiveEqualizerChange(props.defaultEqualizer);
+  };
+
+  const activeThemeName =
+    THEMES.find((t) => t.id === draftAppearance.themeId)?.name ?? draftAppearance.themeId;
+
+  return createPortal(
+    <div className="drawer-backdrop" onClick={handleCancel} role="dialog" aria-modal="true" aria-label="Music Worm Settings">
+      <div className="settings-drawer" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div className="drawer-header">
+          <div>
+            <h2>Music Worm Settings</h2>
+            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              {activeThemeName} · {draftAppearance.colorMode.toUpperCase()} · com.musicworm.player
+            </span>
+          </div>
+          <button type="button" className="icon-btn" onClick={handleCancel} aria-label="Close Settings">
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* ONLY 5 Preferences Tabs */}
+        <nav className="drawer-tabs" aria-label="Settings Sections">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`drawer-tab ${tab === t.id ? 'active' : ''}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="drawer-body">
+          {/* 1. APPEARANCE STUDIO */}
+          {tab === 'appearance' && (
+            <>
+              {/* Player Style Selector (5 styles) */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Disc size={14} /> Player Style
+                  </span>
+                  <span className="badge ok">Saved</span>
+                </h3>
+                <div className="style-picker-grid">
+                  {PLAYER_STYLES.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`style-card ${draftAppearance.playerStyle === st.id ? 'active' : ''}`}
+                      onClick={() => updateAppearanceLive((p) => ({ ...p, playerStyle: st.id }))}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong>{st.name}</strong>
+                        {draftAppearance.playerStyle === st.id && <Check size={14} color="var(--bg-accent)" />}
+                      </div>
+                      <span>{st.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 30 Full-Page UI Themes */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>30 Full-Page UI Themes</span>
+                  <span className="badge">{THEMES.length} themes</span>
+                </h3>
+                <input
+                  className="field-input"
+                  placeholder="Search themes (Liquid Glass, Cyberpunk, Neobrutalism, Luxury...)"
+                  value={themeQuery}
+                  onChange={(e) => setThemeQuery(e.target.value)}
+                />
+                <div className="theme-list">
+                  {filteredThemes.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`theme-item ${draftAppearance.themeId === t.id ? 'active' : ''}`}
+                      onClick={() =>
+                        updateAppearanceLive((p) => ({
+                          ...p,
+                          themeId: t.id,
+                          albumArtSync: false, // reveal the theme's true accent palette immediately
+                        }))
+                      }
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>#{t.popularity} {t.name}</span>
+                          <span className="badge muted">{t.category}</span>
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{t.description}</div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                        <div className="swatch-row">
+                          {t.swatches.map((s) => (
+                            <span key={s} className="swatch-dot" style={{ background: s }} />
+                          ))}
+                        </div>
+                        {draftAppearance.themeId === t.id && <Check size={15} color="var(--bg-accent)" />}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Synced Background & Mode */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">Background &amp; Color Mode</h3>
+                <div className="chip-grid">
+                  {(['solid', 'liquid', 'mesh', 'dot-grid', 'noise-grain'] as BackgroundStyle[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`chip ${draftAppearance.backgroundStyle === mode ? 'active' : ''}`}
+                      onClick={() => updateAppearanceLive((p) => ({ ...p, backgroundStyle: mode }))}
+                    >
+                      {mode.replace('-', ' ')}
+                    </button>
+                  ))}
+                </div>
+                <label className="field-row">
+                  <span>Album Art Sync (tint accent from cover art)</span>
+                  <input
+                    type="checkbox"
+                    checked={draftAppearance.albumArtSync}
+                    onChange={(e) =>
+                      updateAppearanceLive((p) => ({ ...p, albumArtSync: e.target.checked }))
+                    }
+                  />
+                </label>
+                <div className="field-row">
+                  <span>Color Mode</span>
+                  <div className="chip-grid">
+                    {(['dark', 'light'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`chip ${draftAppearance.colorMode === m ? 'active' : ''}`}
+                        onClick={() => updateAppearanceLive((p) => ({ ...p, colorMode: m }))}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field-row">
+                  <span>Lyrics Scale ({Math.round(draftAppearance.lyricScale * 100)}%)</span>
+                  <input
+                    type="range"
+                    min={0.85}
+                    max={1.35}
+                    step={0.05}
+                    value={draftAppearance.lyricScale}
+                    onChange={(e) =>
+                      updateAppearanceLive((p) => ({ ...p, lyricScale: Number(e.target.value) }))
+                    }
+                    style={{ width: 140 }}
+                  />
+                </div>
+              </div>
+
+              {/* Wallpaper & Beat-Sync */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>Custom Wallpaper + Beat-Sync</span>
+                  <span className="badge ok">IndexedDB</span>
+                </h3>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    ref={wallpaperInputRef}
+                    type="file"
+                    accept="image/*,video/mp4,video/webm"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleWallpaperUpload(f);
+                    }}
+                  />
+                  <button type="button" className="pill-btn accent" onClick={() => wallpaperInputRef.current?.click()}>
+                    <Upload size={14} /> Upload Image / GIF / Video
+                  </button>
+                  {draftAppearance.wallpaper.name && (
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => {
+                        void clearWallpaperBlobs();
+                        updateAppearanceLive((p) => ({
+                          ...p,
+                          wallpaper: { ...p.wallpaper, enabled: false, id: undefined, name: undefined },
+                        }));
+                        props.onWallpaperUploaded(null, { enabled: false, id: undefined, name: undefined });
+                      }}
+                    >
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  )}
+                </div>
+                <label className="field-row">
+                  <span>Live Beat-Sync (AnalyserNode fftSize: 256)</span>
+                  <input
+                    type="checkbox"
+                    checked={draftAppearance.beatSync.enabled}
+                    onChange={(e) =>
+                      updateAppearanceLive((p) => ({
+                        ...p,
+                        beatSync: { ...p.beatSync, enabled: e.target.checked },
+                      }))
+                    }
+                  />
+                </label>
+                <div className="chip-grid">
+                  {([
+                    ['shake', 'Bass Shake'],
+                    ['zoom', 'Pulse / Zoom'],
+                    ['glow', 'Glow Flash'],
+                    ['blurBreathe', 'Blur Breathe'],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`chip ${draftAppearance.beatSync[key] ? 'active' : ''}`}
+                      onClick={() =>
+                        updateAppearanceLive((p) => ({
+                          ...p,
+                          beatSync: { ...p.beatSync, [key]: !p.beatSync[key] },
+                        }))
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Particles & Haptics */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>Atmosphere &amp; Haptics</span>
+                  <Sparkles size={14} />
+                </h3>
+                <div className="chip-grid">
+                  {([
+                    ['none', 'None'],
+                    ['soft-dots', 'Soft Dots'],
+                    ['frost-snow', 'Frost / Snow'],
+                    ['light-rain', 'Light Rain'],
+                    ['falling-leaves', 'Falling Leaves'],
+                    ['fireflies', 'Fireflies'],
+                  ] as Array<[ParticlePreset, string]>).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`chip ${draftAppearance.particles === id ? 'active' : ''}`}
+                      onClick={() => updateAppearanceLive((p) => ({ ...p, particles: id }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="field-row">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Vibrate size={15} /> Vibration Sync (bass &gt; 0.72)
+                  </span>
+                  <div className="chip-grid">
+                    {(['off', 'light', 'bass-only'] as VibrationIntensity[]).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={`chip ${draftAppearance.vibration === lvl ? 'active' : ''}`}
+                        onClick={() => updateAppearanceLive((p) => ({ ...p, vibration: lvl }))}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 2. EQUALIZER (Live 5-Band Web Audio API BiquadFilterNode) */}
+          {tab === 'equalizer' && (
+            <div className="panel-card">
+              <h3 className="panel-card-title">
+                <span>5-Band Parametric Equalizer</span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.74rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={draftEq.enabled}
+                    onChange={(e) => {
+                      const next = { ...draftEq, enabled: e.target.checked };
+                      setDraftEq(next);
+                      audioEngine.resumeOnUserGesture();
+                      props.onLiveEqualizerChange(next);
+                    }}
+                  />
+                  Active
+                </label>
+              </h3>
+              <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                Real-time Web Audio pipeline: <code>MediaElementSource</code> &rarr; 5&times;{' '}
+                <code>BiquadFilterNode</code> &rarr; <code>AnalyserNode</code> &rarr;{' '}
+                <code>destination</code>. AudioContext: <strong>{audioEngine.getContextState()}</strong>
+              </p>
+
+              <div className="chip-grid">
+                {Object.keys(EQ_PRESETS).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`chip ${draftEq.preset === preset ? 'active' : ''}`}
+                    onClick={() => {
+                      const next = { enabled: true, preset, bands: [...EQ_PRESETS[preset]] };
+                      setDraftEq(next);
+                      audioEngine.resumeOnUserGesture();
+                      props.onLiveEqualizerChange(next);
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <div className="eq-grid-5">
+                {EQ_BAND_LABELS.map((label, idx) => {
+                  const val = draftEq.bands[idx] ?? 0;
+                  return (
+                    <div key={label} className="eq-col">
+                      <span className="eq-db">{val > 0 ? `+${val}` : val}dB</span>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={0.5}
+                        value={val}
+                        aria-label={`${label} band gain`}
+                        onChange={(e) => {
+                          const db = Number(e.target.value);
+                          const bands = [...draftEq.bands];
+                          bands[idx] = db;
+                          const next = { ...draftEq, enabled: true, preset: 'Custom', bands };
+                          setDraftEq(next);
+                          audioEngine.resumeOnUserGesture();
+                          audioEngine.setBandGain(idx, db);
+                          props.onLiveEqualizerChange(next);
+                        }}
+                      />
+                      <span className="eq-freq">{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 3. CONNECTED APIS */}
+          {tab === 'apis' && (
+            <div className="panel-card">
+              <h3 className="panel-card-title">
+                <span>Connected APIs &amp; Providers</span>
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={async () => {
+                    try {
+                      const h = await checkApiHealth();
+                      setApiHealthMsg(
+                        `API Router online (${Object.keys((h.providers as object) || {}).length} providers)`,
+                      );
+                    } catch {
+                      setApiHealthMsg('API Router offline — run `npm.cmd run dev:api` for live aggregation.');
+                    }
+                  }}
+                >
+                  Ping Router
+                </button>
+              </h3>
+              {apiHealthMsg && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--bg-accent)' }}>{apiHealthMsg}</div>
+              )}
+              {props.services.map((svc) => (
+                <div key={svc.id} className="track-row" style={{ justifyContent: 'space-between' }}>
+                  <div className="track-row-info">
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {svc.name}
+                      <span
+                        className={`badge ${
+                          svc.connected ? 'ok' : svc.status === 'limited' ? 'warn' : 'muted'
+                        }`}
+                      >
+                        {svc.status}
+                      </span>
+                    </strong>
+                    <span>{svc.note}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`pill-btn ${svc.connected ? '' : 'accent'}`}
+                    style={{ height: 32, padding: '0 12px', fontSize: '0.74rem' }}
+                    onClick={() => props.onToggleService(svc.id)}
+                  >
+                    {svc.connected ? 'Disconnect' : 'Connect'}
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="chip"
+                onClick={props.onTriggerErrorTest}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                Test Dual-Layer Error Popup
+              </button>
+            </div>
+          )}
+
+          {/* 4. DOWNLOADS & STORAGE */}
+          {tab === 'storage' && (
+            <>
+              <div className="panel-card">
+                <h3 className="panel-card-title">Offline Downloads</h3>
+                <div className="field-row">
+                  <span>Preferred Audio Quality</span>
+                  <select
+                    className="field-select"
+                    style={{ width: 150 }}
+                    value={downloadQuality}
+                    onChange={(e) => setDownloadQuality(e.target.value as AudioQuality)}
+                  >
+                    <option value="96kbps">96 kbps (Lite)</option>
+                    <option value="160kbps">160 kbps (Standard)</option>
+                    <option value="320kbps">320 kbps (HD)</option>
+                    <option value="lossless">Lossless (FLAC)</option>
+                  </select>
+                </div>
+                <label className="field-row">
+                  <span>Wi-Fi Only Downloads</span>
+                  <input type="checkbox" checked={wifiOnly} onChange={(e) => setWifiOnly(e.target.checked)} />
+                </label>
+                {props.downloads.length === 0 ? (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    Download tracks from Discover or Search to track offline storage here.
+                  </div>
+                ) : (
+                  props.downloads.map((d) => (
+                    <div key={d.id} className="track-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <div className="track-row-info">
+                          <strong>{d.track.title}</strong>
+                          <span>{d.quality} · {d.status.toUpperCase()} · {Math.round(d.progress)}%</span>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {d.status !== 'completed' && (
+                            <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => props.onToggleDownloadPause(d.id)}>
+                              {d.status === 'paused' ? <Play size={12} /> : <Pause size={12} />}
+                            </button>
+                          )}
+                          <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => props.onRemoveDownload(d.id)}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="dl-progress-bar">
+                        <div style={{ width: `${d.progress}%` }} />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>IndexedDB &amp; Browser Storage</span>
+                  <Cloud size={14} />
+                </h3>
+                <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                  Used: <strong>{formatBytes(storageStats.usedBytes)}</strong> /{' '}
+                  {formatBytes(storageStats.quotaBytes)}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 5. ACCOUNT */}
+          {tab === 'account' && (
+            <div className="panel-card">
+              <h3 className="panel-card-title">
+                <span>Music Worm Account (Supabase Auth)</span>
+                <span className={`badge ${SUPABASE_CONFIGURED ? 'ok' : 'warn'}`}>
+                  {SUPABASE_CONFIGURED ? 'Supabase Live' : 'Guest / Demo Mode'}
+                </span>
+              </h3>
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                Signed in as <strong>{props.session.displayName}</strong> ({props.session.email})
+              </div>
+              <input
+                className="field-input"
+                placeholder="Email address (Email/Password or 6-digit Brevo OTP)"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+              />
+              {otpSent && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="field-input"
+                    placeholder="Enter 6-digit OTP code"
+                    maxLength={6}
+                    value={otpInput}
+                    onChange={(e) => setOtpInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pill-btn accent"
+                    onClick={() => {
+                      props.onSignInDemo('otp', authEmail || 'user@musicworm.app');
+                      setOtpSent(false);
+                    }}
+                  >
+                    Verify OTP
+                  </button>
+                </div>
+              )}
+              <div className="chip-grid">
+                <button
+                  type="button"
+                  className="pill-btn accent"
+                  onClick={() => props.onSignInDemo('google', authEmail || 'listener@gmail.com')}
+                >
+                  Google OAuth (youtube.readonly)
+                </button>
+                <button type="button" className="pill-btn" onClick={() => setOtpSent(true)}>
+                  Send 6-Digit OTP (Brevo SMTP)
+                </button>
+                <button type="button" className="pill-btn" onClick={() => props.onSignInDemo('guest')}>
+                  Continue as Guest
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Sticky Reset / Cancel / Apply Footer */}
+        <div className="drawer-footer">
+          <button type="button" className="pill-btn" onClick={handleReset}>
+            <RotateCcw size={14} /> Reset
+          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="pill-btn" onClick={handleCancel}>
+              Cancel
+            </button>
+            <button type="button" className="pill-btn accent" onClick={handleApply}>
+              <Check size={14} /> Apply
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Music Worm — Your music. Your atmosphere.",
+  "short_name": "Music Worm",
+  "id": "com.musicworm.player",
+  "description": "Your music. Your atmosphere. Cross-platform streaming & local player.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070a14",
+  "theme_color": "#070a14",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
