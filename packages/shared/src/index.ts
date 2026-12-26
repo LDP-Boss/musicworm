@@ -134,7 +134,15 @@ export interface RoomPlaybackState {
 }
 
 export type BackgroundStyle = 'solid' | 'liquid' | 'mesh' | 'dot-grid' | 'noise-grain';
-export type ParticlePreset = 'none' | 'soft-dots' | 'frost-snow' | 'light-rain' | 'falling-leaves' | 'fireflies';
+export type ParticlePreset =
+  | 'none'
+  | 'auto'
+  | 'soft-dots'
+  | 'frost-snow'
+  | 'fire-embers'
+  | 'light-rain'
+  | 'falling-leaves'
+  | 'fireflies';
 export type VibrationIntensity = 'off' | 'light' | 'bass-only';
 export type ColorMode = 'dark' | 'light';
 export type PlayerStyle =

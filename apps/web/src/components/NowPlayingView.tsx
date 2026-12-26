@@ -3,7 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Captions,
-  Check,
+  CheckCircle2,
   Compass,
   Disc3,
   Download,
@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { LyricsResponse, PlayerStyle, Track } from '@have-n/shared';
 import type { AudioFrameStats } from '../lib/audioEngine';
+import type { ArtworkPalette } from '../lib/colorSync';
 import { hapticLight, hapticMedium } from '../lib/haptics';
 import { formatTime } from '../lib/storage';
 import { LyricsPanel } from './LyricsPanel';
@@ -45,8 +46,11 @@ interface Props {
   lyricScale: number;
   beatSyncEnabled: boolean;
   audioStats: AudioFrameStats;
+  palette?: ArtworkPalette | null;
   roomCode: string | null;
   participantCount: number;
+  isDownloaded?: boolean;
+  onToggleStyleQuick?: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -231,22 +235,22 @@ export function NowPlayingView(props: Props) {
         </button>
         <button
           type="button"
-          className={`icon-btn ${props.downloadStatus === 'done' ? 'active' : ''}`}
+          className={`icon-btn ${props.isDownloaded || props.downloadStatus === 'done' ? 'active' : ''}`}
           onClick={() => props.onDownloadTrack(track)}
           disabled={props.downloadStatus === 'loading'}
-          aria-label="Download track"
+          aria-label={props.isDownloaded ? 'Already downloaded' : 'Download track'}
           title={
             props.downloadStatus === 'loading'
               ? 'Downloading...'
-              : props.downloadStatus === 'done'
+              : props.isDownloaded || props.downloadStatus === 'done'
                 ? 'Downloaded'
                 : 'Download'
           }
         >
           {props.downloadStatus === 'loading' ? (
             <Loader2 size={16} className="spin-icon" />
-          ) : props.downloadStatus === 'done' ? (
-            <Check size={16} />
+          ) : props.isDownloaded || props.downloadStatus === 'done' ? (
+            <CheckCircle2 size={16} color="#34d399" />
           ) : (
             <Download size={16} />
           )}
@@ -349,8 +353,8 @@ export function NowPlayingView(props: Props) {
         >
           <ListMusic size={12} /> Queue ({queue.length})
         </button>
-        <button type="button" className="chip" onClick={props.onOpenAppearance}>
-          <Palette size={12} /> {STYLE_LABELS[styleMode]}
+        <button type="button" className="chip" onClick={props.onToggleStyleQuick || props.onOpenAppearance} title="Switch Classic Glass / Immersive">
+          <Palette size={12} /> {styleMode === 'immersive-full-bleed' ? 'Immersive' : 'Classic Glass'}
         </button>
       </div>
     </div>
@@ -558,15 +562,18 @@ export function NowPlayingView(props: Props) {
     );
   }
 
-  // 4. IMMERSIVE FULL-BLEED
+  // 4. IMMERSIVE FULL-BLEED (Edge-to-edge album color extraction + blurred backdrop)
   if (styleMode === 'immersive-full-bleed') {
+    const p1 = props.palette?.primary || '#38bdf8';
+    const p2 = props.palette?.secondary || '#6366f1';
     return (
       <section className="np-shell np-bleed-layout">
         <div
           className="bleed-bg-image"
           style={{
-            backgroundImage: `url(${track.artworkUrl})`,
-            transform: `scale(${(1.06 + (beatSyncEnabled ? audioStats.bass * 0.05 : 0)).toFixed(4)})`,
+            backgroundImage: `radial-gradient(circle at 22% 24%, ${p1}aa 0%, transparent 52%), radial-gradient(circle at 78% 76%, ${p2}aa 0%, transparent 56%), url(${track.artworkUrl})`,
+            transform: `translateZ(0) scale(${(1.06 + (beatSyncEnabled ? audioStats.bass * 0.032 : 0)).toFixed(4)})`,
+            transition: 'background-image 0.9s ease, transform 0.35s ease-out',
           }}
         />
         <div className="bleed-scrim" />

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
   Clock,
   Disc3,
   Download,
@@ -52,6 +53,7 @@ export function DiscoverView({
   recentlyPlayed,
   youtubeSeeds,
   favorites,
+  downloadedIds,
   downloadStates,
   onPlayTrack,
   onPlayMix,
@@ -63,6 +65,7 @@ export function DiscoverView({
   recentlyPlayed: Track[];
   youtubeSeeds: string[];
   favorites: Track[];
+  downloadedIds: string[];
   downloadStates: Record<string, 'loading' | 'done' | 'error'>;
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
   onPlayMix: (tracks: Track[], title: string) => void;
@@ -372,7 +375,7 @@ export function DiscoverView({
                       </button>
                       <button
                         type="button"
-                        className={`icon-btn ${downloadStates[t.id] === 'done' ? 'active' : ''}`}
+                        className={`icon-btn ${downloadedIds.includes(t.id) || downloadStates[t.id] === 'done' ? 'active' : ''}`}
                         style={{ width: 28, height: 28 }}
                         disabled={downloadStates[t.id] === 'loading'}
                         onClick={() => {
@@ -382,15 +385,15 @@ export function DiscoverView({
                         title={
                           downloadStates[t.id] === 'loading'
                             ? 'Downloading...'
-                            : downloadStates[t.id] === 'done'
+                            : downloadedIds.includes(t.id) || downloadStates[t.id] === 'done'
                               ? 'Downloaded'
                               : 'Download'
                         }
                       >
                         {downloadStates[t.id] === 'loading' ? (
                           <Loader2 size={13} className="spin-icon" />
-                        ) : downloadStates[t.id] === 'done' ? (
-                          <Check size={13} />
+                        ) : downloadedIds.includes(t.id) || downloadStates[t.id] === 'done' ? (
+                          <CheckCircle2 size={13} color="#34d399" />
                         ) : (
                           <Download size={13} />
                         )}
@@ -453,11 +456,13 @@ function saveRecentSearches(items: string[]): void {
    ========================================================================== */
 export function SearchView({
   favorites,
+  downloadedIds,
   onPlayTrack,
   onToggleFavorite,
   onEnqueueDownload,
 }: {
   favorites: Track[];
+  downloadedIds: string[];
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
   onToggleFavorite: (t: Track) => void;
   onEnqueueDownload: (t: Track, q: AudioQuality) => void;
@@ -805,8 +810,18 @@ export function SearchView({
                 <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onToggleFavorite(t)}>
                   <Heart size={14} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
                 </button>
-                <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onEnqueueDownload(t, '320kbps')}>
-                  <Download size={14} />
+                <button
+                  type="button"
+                  className={`icon-btn ${downloadedIds.includes(t.id) ? 'active' : ''}`}
+                  style={{ width: 32, height: 32 }}
+                  onClick={() => onEnqueueDownload(t, '320kbps')}
+                  title={downloadedIds.includes(t.id) ? 'Downloaded' : 'Download'}
+                >
+                  {downloadedIds.includes(t.id) ? (
+                    <CheckCircle2 size={14} color="#34d399" />
+                  ) : (
+                    <Download size={14} />
+                  )}
                 </button>
                 <button
                   type="button"

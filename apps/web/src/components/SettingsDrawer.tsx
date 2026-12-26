@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Check,
   Cloud,
+  Copy,
   Disc,
   Download,
   Link2,
@@ -54,6 +55,7 @@ import {
 } from '../lib/storage';
 import {
   type AuthSession,
+  type RoomConnectionStatus,
   sendEmailOtp,
   signInWithEmailPassword,
   signOutSupabase,
@@ -93,6 +95,7 @@ interface Props {
 
   // Room (Listen Together) inside Settings catalogue
   roomCode: string | null;
+  roomStatus?: RoomConnectionStatus;
   participants: RoomParticipant[];
   chatMessages: RoomChatMessage[];
   onCreateRoom: () => void;
@@ -122,11 +125,11 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
 ];
 
 const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
-  { id: 'classic-glow', name: 'Classic Glow', desc: 'Centered glowing art + neon progress line' },
+  { id: 'classic-glow', name: 'Classic Glass', desc: 'Centered glowing art + neon progress line' },
+  { id: 'immersive-full-bleed', name: 'Immersive', desc: 'Edge-to-edge album-extracted color backdrop' },
   { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Rotating circular vinyl disc with tonearm' },
   { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
   { id: 'minimal-card', name: 'Minimal Card', desc: 'Horizontal glass card with live waveform' },
-  { id: 'immersive-full-bleed', name: 'Immersive Full-Bleed', desc: 'Stretched cover background with frosted controls' },
 ];
 
 export function SettingsDrawer(props: Props) {
@@ -154,6 +157,7 @@ export function SettingsDrawer(props: Props) {
 
   const [joinCode, setJoinCode] = useState('');
   const [chatInput, setChatInput] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -518,18 +522,21 @@ export function SettingsDrawer(props: Props) {
                 </h3>
                 <div className="chip-grid">
                   {([
-                    ['none', 'None'],
-                    ['soft-dots', 'Soft Dots'],
-                    ['frost-snow', 'Frost / Snow'],
-                    ['light-rain', 'Light Rain'],
-                    ['falling-leaves', 'Falling Leaves'],
-                    ['fireflies', 'Fireflies'],
+                    ['none', 'Off'],
+                    ['auto', 'Auto (Match Album)'],
+                    ['frost-snow', 'Snowfall'],
+                    ['fire-embers', 'Fire / Embers'],
+                    ['light-rain', 'Rain'],
+                    ['soft-dots', 'Floating Dots'],
                   ] as Array<[ParticlePreset, string]>).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
                       className={`chip ${draftAppearance.particles === id ? 'active' : ''}`}
-                      onClick={() => updateAppearanceLive((p) => ({ ...p, particles: id }))}
+                      onClick={() => {
+                        hapticLight();
+                        updateAppearanceLive((p) => ({ ...p, particles: id }));
+                      }}
                     >
                       {label}
                     </button>
@@ -721,7 +728,40 @@ export function SettingsDrawer(props: Props) {
             <div className="panel-card">
               <h3 className="panel-card-title">
                 <span>Listen Together Room</span>
-                {props.roomCode && <span className="badge ok">room:{props.roomCode}</span>}
+                {props.roomCode && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      className={`badge ${
+                        props.roomStatus === 'connected'
+                          ? 'ok'
+                          : props.roomStatus === 'reconnecting'
+                            ? 'warn'
+                            : 'muted'
+                      }`}
+                    >
+                      {props.roomStatus === 'connected'
+                        ? 'Connected'
+                        : props.roomStatus === 'reconnecting'
+                          ? 'Reconnecting'
+                          : 'Offline'}
+                    </span>
+                    <button
+                      type="button"
+                      className="chip"
+                      style={{ padding: '3px 9px', fontSize: '0.68rem' }}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(props.roomCode || '');
+                        setCopiedCode(true);
+                        hapticLight();
+                        setTimeout(() => setCopiedCode(false), 1800);
+                      }}
+                      title="Copy room code"
+                    >
+                      {copiedCode ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedCode ? 'Copied' : props.roomCode}
+                    </button>
+                  </div>
+                )}
               </h3>
               <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                 Create or join a shared room for drift-compensated Play/Pause/Seek/Skip sync, live chat, and song-queue requests.

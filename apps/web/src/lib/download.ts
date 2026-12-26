@@ -1,6 +1,31 @@
 import type { Track } from '@have-n/shared';
 import { normalizeStreamUrl, resolveTrackStream } from './api';
 
+export const DOWNLOADED_IDS_KEY = 'opplayer_downloaded_ids';
+
+export function loadDownloadedIds(): string[] {
+  try {
+    const raw = localStorage.getItem(DOWNLOADED_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markTrackDownloaded(trackId: string): string[] {
+  const current = loadDownloadedIds();
+  if (current.includes(trackId)) return current;
+  const next = [trackId, ...current].slice(0, 500);
+  try {
+    localStorage.setItem(DOWNLOADED_IDS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
 export function sanitizeFilename(value: string): string {
   return value.replace(/[<>:"/\\|?*\x00-\x1F]/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -24,12 +49,6 @@ export interface DownloadResult {
   error?: string;
 }
 
-/**
- * Downloads a track using the full backend proxy URL:
- * 1. Fetches audio as a Blob and triggers an anchor download via URL.createObjectURL(blob).
- * 2. Falls back to opening the proxied stream with ?download=1&filename=... (Content-Disposition: attachment)
- *    if CORS blocks Blob reading.
- */
 export async function downloadTrackFile(track: Track): Promise<DownloadResult> {
   const resolved = track.streamUrl ? track : await resolveTrackStream(track);
   const fullUrl = normalizeStreamUrl(resolved.streamUrl);
@@ -60,12 +79,13 @@ export async function downloadTrackFile(track: Track): Promise<DownloadResult> {
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
 
+    markTrackDownloaded(track.id);
     return { ok: true, mode: 'blob', filename };
   } catch {
-    // Fallback: open proxied attachment URL directly
     const sep = fullUrl.includes('?') ? '&' : '?';
     const attachUrl = `${fullUrl}${sep}download=1&filename=${encodeURIComponent(baseFilename)}`;
     window.open(attachUrl, '_blank', 'noopener,noreferrer');
+    markTrackDownloaded(track.id);
     return { ok: true, mode: 'attachment', filename: baseFilename };
   }
 }

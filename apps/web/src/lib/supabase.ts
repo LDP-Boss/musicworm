@@ -5,6 +5,7 @@ import type {
   RoomPlaybackState,
   Track,
 } from '@have-n/shared';
+import { API_BASE } from './api';
 
 export interface AuthSession {
   userId: string;
@@ -406,39 +407,223 @@ export async function syncRecentlyPlayedToCloud(
 }
 
 /**
- * Listen Together Realtime Channel (BroadcastChannel for instant multi-tab sync)
+ * Listen Together Cross-Device Sync Client
+ * Uses the live backend API_BASE (https://musicworm.onrender.com in prod)
+ * for cross-device room creation, join, playback sync, presence, and chat,
+ * paired with BroadcastChannel for zero-latency same-device tabs.
  */
+export type RoomConnectionStatus = 'connected' | 'reconnecting' | 'disconnected';
+
 export interface RoomEventPayload {
-  kind: 'playback' | 'chat' | 'presence' | 'queue-request';
+  kind: 'playback' | 'chat' | 'presence' | 'queue-request' | 'snapshot' | 'status';
   state?: RoomPlaybackState;
   message?: RoomChatMessage;
+  messages?: RoomChatMessage[];
+  participants?: RoomParticipant[];
   participant?: RoomParticipant;
   track?: Track;
+  status?: RoomConnectionStatus;
 }
 
 export class ListenTogetherClient {
   private channel: BroadcastChannel | null = null;
+  private pollTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private lastUpdatedAt = 0;
+  private selfParticipant: RoomParticipant | null = null;
   public roomCode: string | null = null;
 
-  connect(roomCode: string, onEvent: (ev: RoomEventPayload) => void) {
+  async createRoom(
+    participant: RoomParticipant,
+    initial: { track: Track | null; isPlaying: boolean; positionSec: number },
+    onEvent: (ev: RoomEventPayload) => void,
+  ): Promise<string> {
+    const fallbackCode = generateRoomCode();
+    try {
+      const res = await fetch(`${API_BASE}/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: fallbackCode,
+          participant,
+          track: initial.track,
+          isPlaying: initial.isPlaying,
+          positionSec: initial.positionSec,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          code: string;
+          state: RoomPlaybackState;
+          participants: RoomParticipant[];
+          messages: RoomChatMessage[];
+        };
+        this.startSession(data.code, participant, onEvent, 'connected');
+        onEvent({
+          kind: 'snapshot',
+          state: data.state,
+          participants: data.participants,
+          messages: data.messages,
+        });
+        return data.code;
+      }
+    } catch {
+      // Fall back to local multi-tab room if backend is unreachable
+    }
+    this.startSession(fallbackCode, participant, onEvent, 'reconnecting');
+    return fallbackCode;
+  }
+
+  async joinRoom(
+    code: string,
+    participant: RoomParticipant,
+    onEvent: (ev: RoomEventPayload) => void,
+  ): Promise<string> {
+    const normalized = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    try {
+      const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(normalized)}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ participant }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          code: string;
+          state: RoomPlaybackState;
+          participants: RoomParticipant[];
+          messages: RoomChatMessage[];
+        };
+        this.lastUpdatedAt = data.state?.updatedAt ?? 0;
+        this.startSession(data.code, participant, onEvent, 'connected');
+        onEvent({
+          kind: 'snapshot',
+          state: data.state,
+          participants: data.participants,
+          messages: data.messages,
+        });
+        return data.code;
+      }
+    } catch {
+      // Fall back gracefully
+    }
+    this.startSession(normalized, participant, onEvent, 'reconnecting');
+    return normalized;
+  }
+
+  private startSession(
+    roomCode: string,
+    participant: RoomParticipant,
+    onEvent: (ev: RoomEventPayload) => void,
+    initialStatus: RoomConnectionStatus,
+  ) {
     this.disconnect();
     this.roomCode = roomCode.toUpperCase();
+    this.selfParticipant = participant;
+    onEvent({ kind: 'status', status: initialStatus });
+
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`opplayer-room:${this.roomCode}`);
       this.channel.onmessage = (e) => {
         if (e.data) onEvent(e.data as RoomEventPayload);
       };
     }
+
+    // Poll backend room state cleanly for cross-device sync
+    const poll = async () => {
+      if (!this.roomCode) return;
+      try {
+        const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}`);
+        if (!res.ok) {
+          onEvent({ kind: 'status', status: 'reconnecting' });
+          return;
+        }
+        const data = (await res.json()) as {
+          state: RoomPlaybackState;
+          participants: RoomParticipant[];
+          messages: RoomChatMessage[];
+        };
+        onEvent({ kind: 'status', status: 'connected' });
+        const remoteUpdated = data.state?.updatedAt ?? 0;
+        const shouldApplyPlayback =
+          remoteUpdated > this.lastUpdatedAt && data.state?.updatedBy !== this.selfParticipant?.name;
+        if (remoteUpdated > this.lastUpdatedAt) {
+          this.lastUpdatedAt = remoteUpdated;
+        }
+        onEvent({
+          kind: 'snapshot',
+          state: shouldApplyPlayback ? data.state : undefined,
+          participants: data.participants,
+          messages: data.messages,
+        });
+      } catch {
+        onEvent({ kind: 'status', status: 'reconnecting' });
+      }
+    };
+
+    this.pollTimer = window.setInterval(() => void poll(), 2000);
+    this.heartbeatTimer = window.setInterval(() => {
+      if (!this.roomCode || !this.selfParticipant) return;
+      void fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ participant: this.selfParticipant }),
+      }).catch(() => undefined);
+    }, 15_000);
+  }
+
+  sendPlayback(state: RoomPlaybackState) {
+    this.lastUpdatedAt = state.updatedAt;
+    this.channel?.postMessage({ kind: 'playback', state });
+    if (!this.roomCode) return;
+    void fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        track: state.track,
+        isPlaying: state.isPlaying,
+        positionSec: state.positionSec,
+        updatedBy: state.updatedBy,
+        participantId: this.selfParticipant?.id,
+      }),
+    }).catch(() => undefined);
+  }
+
+  sendChat(message: RoomChatMessage) {
+    this.channel?.postMessage({ kind: 'chat', message });
+    if (!this.roomCode) return;
+    void fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        participantId: this.selfParticipant?.id,
+      }),
+    }).catch(() => undefined);
   }
 
   send(payload: RoomEventPayload) {
-    this.channel?.postMessage(payload);
+    if (payload.kind === 'playback' && payload.state) {
+      this.sendPlayback(payload.state);
+    } else if (payload.kind === 'chat' && payload.message) {
+      this.sendChat(payload.message);
+    } else {
+      this.channel?.postMessage(payload);
+    }
   }
 
   disconnect() {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     this.channel?.close();
     this.channel = null;
     this.roomCode = null;
+    this.selfParticipant = null;
   }
 }
 

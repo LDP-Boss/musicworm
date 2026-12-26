@@ -443,6 +443,205 @@ app.get('/musicbrainz/lookup', async (c) => {
   }
 });
 
+// Listen Together Rooms (in-memory cross-device sync hub on api-router)
+interface RoomMember {
+  id: string;
+  name: string;
+  avatarColor: string;
+  isHost: boolean;
+  joinedAt: number;
+  lastSeen: number;
+}
+interface RoomState {
+  code: string;
+  track: Track | null;
+  isPlaying: boolean;
+  positionSec: number;
+  updatedAt: number;
+  updatedBy: string;
+  participants: Map<string, RoomMember>;
+  messages: Array<{
+    id: string;
+    roomCode: string;
+    senderId: string;
+    senderName: string;
+    avatarColor: string;
+    text: string;
+    type: 'chat' | 'system' | 'queue-request';
+    track?: Track;
+    timestamp: number;
+  }>;
+}
+const rooms = new Map<string, RoomState>();
+
+function pruneRoom(room: RoomState) {
+  const cutoff = Date.now() - 40_000;
+  for (const [id, m] of room.participants.entries()) {
+    if (m.lastSeen < cutoff) room.participants.delete(id);
+  }
+}
+
+function serializeRoom(room: RoomState) {
+  pruneRoom(room);
+  return {
+    code: room.code,
+    state: {
+      roomCode: room.code,
+      track: room.track,
+      isPlaying: room.isPlaying,
+      positionSec: room.positionSec,
+      updatedAt: room.updatedAt,
+      updatedBy: room.updatedBy,
+      queue: [],
+    },
+    participants: [...room.participants.values()].map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatarColor: p.avatarColor,
+      isHost: p.isHost,
+      joinedAt: p.joinedAt,
+      online: true,
+    })),
+    messages: room.messages.slice(-80),
+  };
+}
+
+function getOrCreateRoom(code: string): RoomState {
+  const normalized = code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  let room = rooms.get(normalized);
+  if (!room) {
+    room = {
+      code: normalized,
+      track: null,
+      isPlaying: false,
+      positionSec: 0,
+      updatedAt: Date.now(),
+      updatedBy: 'opplayer',
+      participants: new Map(),
+      messages: [
+        {
+          id: `sys-${Date.now()}`,
+          roomCode: normalized,
+          senderId: 'system',
+          senderName: 'opplayer',
+          avatarColor: '#22d3ee',
+          text: `Room ${normalized} is live. Share the code to listen together!`,
+          type: 'system',
+          timestamp: Date.now(),
+        },
+      ],
+    };
+    rooms.set(normalized, room);
+  }
+  return room;
+}
+
+app.post('/rooms', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    code?: string;
+    participant?: RoomMember;
+    track?: Track | null;
+    isPlaying?: boolean;
+    positionSec?: number;
+  };
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const gen = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  const code = (body.code || gen).toUpperCase();
+  const room = getOrCreateRoom(code);
+  if (body.participant?.id) {
+    room.participants.set(body.participant.id, {
+      ...body.participant,
+      isHost: true,
+      joinedAt: Date.now(),
+      lastSeen: Date.now(),
+    });
+  }
+  if (body.track !== undefined) {
+    room.track = body.track;
+    room.isPlaying = Boolean(body.isPlaying);
+    room.positionSec = Number(body.positionSec || 0);
+    room.updatedAt = Date.now();
+    room.updatedBy = body.participant?.name || 'Host';
+  }
+  return c.json(serializeRoom(room));
+});
+
+app.get('/rooms/:code', (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const room = rooms.get(code);
+  if (!room) return c.json({ error: 'Room not found', code }, 404);
+  return c.json(serializeRoom(room));
+});
+
+app.post('/rooms/:code/join', async (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const body = (await c.req.json().catch(() => ({}))) as { participant?: RoomMember };
+  const room = getOrCreateRoom(code);
+  if (body.participant?.id) {
+    room.participants.set(body.participant.id, {
+      ...body.participant,
+      joinedAt: room.participants.get(body.participant.id)?.joinedAt ?? Date.now(),
+      lastSeen: Date.now(),
+    });
+  }
+  return c.json(serializeRoom(room));
+});
+
+app.post('/rooms/:code/state', async (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const body = (await c.req.json().catch(() => ({}))) as {
+    track?: Track | null;
+    isPlaying?: boolean;
+    positionSec?: number;
+    updatedBy?: string;
+    participantId?: string;
+  };
+  const room = getOrCreateRoom(code);
+  if (body.participantId && room.participants.has(body.participantId)) {
+    room.participants.get(body.participantId)!.lastSeen = Date.now();
+  }
+  if (body.track !== undefined) room.track = body.track;
+  if (body.isPlaying !== undefined) room.isPlaying = Boolean(body.isPlaying);
+  if (body.positionSec !== undefined) room.positionSec = Number(body.positionSec || 0);
+  room.updatedAt = Date.now();
+  if (body.updatedBy) room.updatedBy = body.updatedBy;
+  return c.json(serializeRoom(room));
+});
+
+app.post('/rooms/:code/chat', async (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const body = (await c.req.json().catch(() => ({}))) as {
+    message?: RoomState['messages'][number];
+    participantId?: string;
+  };
+  const room = getOrCreateRoom(code);
+  if (body.participantId && room.participants.has(body.participantId)) {
+    room.participants.get(body.participantId)!.lastSeen = Date.now();
+  }
+  if (body.message?.text) {
+    if (!room.messages.some((m) => m.id === body.message!.id)) {
+      room.messages.push(body.message);
+      if (room.messages.length > 100) room.messages.splice(0, room.messages.length - 100);
+    }
+  }
+  return c.json(serializeRoom(room));
+});
+
+app.post('/rooms/:code/heartbeat', async (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const body = (await c.req.json().catch(() => ({}))) as { participant?: RoomMember };
+  const room = rooms.get(code);
+  if (!room) return c.json({ error: 'Room not found' }, 404);
+  if (body.participant?.id) {
+    room.participants.set(body.participant.id, {
+      ...body.participant,
+      joinedAt: room.participants.get(body.participant.id)?.joinedAt ?? Date.now(),
+      lastSeen: Date.now(),
+    });
+  }
+  return c.json({ ok: true, count: room.participants.size });
+});
+
 // Custom JSON 404
 app.notFound((c) => {
   return c.json(

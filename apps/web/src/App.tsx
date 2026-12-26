@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bug,
-  Check,
+  CheckCircle2,
   Compass,
   Disc3,
   Download,
@@ -57,8 +57,8 @@ import {
   subscribeApiDebug,
 } from './lib/api';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
-import { applyAlbumArtSync } from './lib/colorSync';
-import { downloadTrackFile } from './lib/download';
+import { applyAlbumArtSync, type ArtworkPalette, extractArtworkPalette } from './lib/colorSync';
+import { downloadTrackFile, loadDownloadedIds } from './lib/download';
 import {
   hapticDouble,
   hapticLight,
@@ -76,6 +76,7 @@ import {
   ListenTogetherClient,
   pullCloudLibrary,
   recoverOAuthSessionFromUrl,
+  type RoomConnectionStatus,
   syncFavoriteToCloud,
   syncRecentlyPlayedToCloud,
 } from './lib/supabase';
@@ -219,7 +220,9 @@ export default function App() {
   );
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [downloadedIds, setDownloadedIds] = useState<string[]>(() => loadDownloadedIds());
   const [downloadStates, setDownloadStates] = useState<Record<string, 'loading' | 'done' | 'error'>>({});
+  const [artworkPalette, setArtworkPalette] = useState<ArtworkPalette | null>(null);
   const [youtubeSeeds, setYoutubeSeeds] = useState<string[]>([]);
   const [services, setServices] = useState<ConnectedService[]>(INITIAL_SERVICES);
   const [session, setSession] = useState<AuthSession>(() =>
@@ -262,7 +265,9 @@ export default function App() {
   // Room (Listen Together) state — inside Settings catalogue
   const roomClientRef = useRef(new ListenTogetherClient());
   const playRequestRef = useRef(0);
+  const consecutiveSkipsRef = useRef(0);
   const [roomCode, setRoomCode] = useState<string | null>(null);
+  const [roomStatus, setRoomStatus] = useState<RoomConnectionStatus>('disconnected');
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
 
@@ -362,11 +367,15 @@ export default function App() {
   useEffect(() => {
     if (!currentTrack) {
       setLyrics(null);
+      setArtworkPalette(null);
       return;
     }
     let cancelled = false;
     void fetchTrackLyrics(currentTrack).then((res) => {
       if (!cancelled) setLyrics(res);
+    });
+    void extractArtworkPalette(currentTrack).then((pal) => {
+      if (!cancelled) setArtworkPalette(pal);
     });
     return () => {
       cancelled = true;
@@ -626,37 +635,6 @@ export default function App() {
     [currentTrack, isPlaying, broadcastRoomState],
   );
 
-  useEffect(() => {
-    audioEngine.setOnEnded(() => {
-      if (repeat) {
-        audioEngine.seek(0);
-        audioEngine.play();
-      } else {
-        handleNext();
-      }
-    });
-    audioEngine.setOnError((failedTrack, reason) => {
-      setIsPlaying(false);
-      setActiveError({
-        id: `stream-err-${Date.now()}`,
-        title: 'Stream Unavailable',
-        userMessage: `Could not play "${failedTrack.title}" right now. Check your connection or try another result.`,
-        code: 'STREAM_LOAD_ERROR',
-        timestamp: new Date().toLocaleTimeString(),
-        technicalDetails: JSON.stringify(
-          {
-            trackId: failedTrack.id,
-            source: failedTrack.source,
-            streamUrl: failedTrack.streamUrl ?? null,
-            reason,
-          },
-          null,
-          2,
-        ),
-      });
-    });
-  }, [repeat, handleNext]);
-
   const showVolumeToast = useCallback((label: string) => {
     setVolumeToast(label);
     if (volumeToastTimerRef.current !== null) clearTimeout(volumeToastTimerRef.current);
@@ -665,6 +643,50 @@ export default function App() {
       volumeToastTimerRef.current = null;
     }, 1300);
   }, []);
+
+  useEffect(() => {
+    audioEngine.setOnEnded(() => {
+      consecutiveSkipsRef.current = 0;
+      if (repeat) {
+        audioEngine.seek(0);
+        audioEngine.play();
+      } else {
+        handleNext();
+      }
+    });
+    audioEngine.setOnError((failedTrack, reason) => {
+      console.warn('[opplayer] Track playback failed, auto-skipping:', {
+        trackId: failedTrack.id,
+        title: failedTrack.title,
+        source: failedTrack.source,
+        streamUrl: failedTrack.streamUrl ?? null,
+        reason,
+      });
+
+      const MAX_CONSECUTIVE_SKIPS = 4;
+      consecutiveSkipsRef.current += 1;
+
+      if (consecutiveSkipsRef.current >= MAX_CONSECUTIVE_SKIPS) {
+        setIsPlaying(false);
+        showVolumeToast('Multiple tracks unavailable — paused');
+        consecutiveSkipsRef.current = 0;
+        return;
+      }
+
+      if (queue.length > 1) {
+        showVolumeToast('Skipped unavailable track — playing next');
+        handleNext();
+      } else if (currentTrack && autoplayRadio) {
+        showVolumeToast('Track unavailable — loading next from Automix');
+        void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true).then(() => {
+          handleNext();
+        });
+      } else {
+        setIsPlaying(false);
+        showVolumeToast('Skipped unavailable track');
+      }
+    });
+  }, [repeat, handleNext, queue.length, queueIndex, currentTrack, autoplayRadio, refillRadioIfNeeded, showVolumeToast]);
 
   const setVolumeAndSync = useCallback(
     (nextVol: number, toast = false) => {
@@ -762,6 +784,11 @@ export default function App() {
   };
 
   const handleDownloadTrack = useCallback(async (track: Track, quality: AudioQuality = '320kbps') => {
+    if (downloadedIds.includes(track.id)) {
+      showVolumeToast('Already downloaded');
+      return;
+    }
+
     setDownloadStates((prev) => ({ ...prev, [track.id]: 'loading' }));
     const dlId = `dl-${track.id}`;
     setDownloads((prev) => [
@@ -778,39 +805,68 @@ export default function App() {
 
     const result = await downloadTrackFile(track);
     if (result.ok) {
+      setDownloadedIds(loadDownloadedIds());
       setDownloadStates((prev) => ({ ...prev, [track.id]: 'done' }));
       setDownloads((prev) =>
         prev.map((d) => (d.id === dlId ? { ...d, status: 'completed', progress: 100 } : d)),
       );
-      setTimeout(() => {
-        setDownloadStates((prev) => {
-          const copy = { ...prev };
-          if (copy[track.id] === 'done') delete copy[track.id];
-          return copy;
-        });
-      }, 3500);
+      showVolumeToast(`Downloaded "${track.title}"`);
     } else {
       setDownloadStates((prev) => ({ ...prev, [track.id]: 'error' }));
       setDownloads((prev) =>
         prev.map((d) => (d.id === dlId ? { ...d, status: 'failed', progress: 0, error: result.error } : d)),
       );
-      setActiveError({
-        id: `dl-err-${Date.now()}`,
-        title: 'Download Failed',
-        userMessage: result.error || `Could not download "${track.title}".`,
-        code: 'DOWNLOAD_ERROR',
-        timestamp: new Date().toLocaleTimeString(),
-      });
+      showVolumeToast('Download unavailable for this track');
     }
-  }, []);
+  }, [downloadedIds, showVolumeToast]);
 
   const enqueueDownload = (track: Track, quality: AudioQuality) => {
     void handleDownloadTrack(track, quality);
   };
 
-  const connectToRoom = (code: string, isHost: boolean) => {
-    const normalized = code.toUpperCase();
-    setRoomCode(normalized);
+  const handleRoomEvent = useCallback((ev: import('./lib/supabase').RoomEventPayload) => {
+    if (ev.kind === 'status' && ev.status) {
+      setRoomStatus(ev.status);
+      return;
+    }
+    if (ev.kind === 'snapshot') {
+      if (ev.participants) setParticipants(ev.participants);
+      if (ev.messages) setChatMessages(ev.messages);
+      if (ev.state?.track) {
+        const s = ev.state;
+        const targetPos = compensateDrift(s.positionSec, s.updatedAt, s.isPlaying);
+        setQueue((prev) => [s.track!, ...prev.filter((t) => t.id !== s.track!.id)]);
+        setQueueIndex(0);
+        audioEngine.loadTrack(s.track!, s.isPlaying);
+        audioEngine.seek(targetPos);
+        setIsPlaying(s.isPlaying);
+        setCurrentTime(targetPos);
+      }
+      return;
+    }
+    if (ev.kind === 'playback' && ev.state) {
+      const s = ev.state;
+      const targetPos = compensateDrift(s.positionSec, s.updatedAt, s.isPlaying);
+      if (s.track) {
+        setQueue((prev) => [s.track!, ...prev.filter((t) => t.id !== s.track!.id)]);
+        setQueueIndex(0);
+        audioEngine.loadTrack(s.track, s.isPlaying);
+        audioEngine.seek(targetPos);
+        setIsPlaying(s.isPlaying);
+        setCurrentTime(targetPos);
+      }
+    } else if (ev.kind === 'chat' && ev.message) {
+      setChatMessages((prev) =>
+        prev.some((m) => m.id === ev.message!.id) ? prev : [...prev, ev.message!],
+      );
+    } else if (ev.kind === 'presence' && ev.participant) {
+      setParticipants((prev) =>
+        prev.some((p) => p.id === ev.participant!.id) ? prev : [...prev, ev.participant!],
+      );
+    }
+  }, []);
+
+  const connectToRoom = async (code: string, isHost: boolean) => {
     const me: RoomParticipant = {
       id: session.userId,
       name: session.displayName,
@@ -819,43 +875,25 @@ export default function App() {
       joinedAt: Date.now(),
       online: true,
     };
+    setRoomStatus('reconnecting');
     setParticipants([me]);
-    setChatMessages([
-      {
-        id: `sys-${Date.now()}`,
-        roomCode: normalized,
-        senderId: 'system',
-        senderName: 'opplayer',
-        avatarColor: '#22d3ee',
-        text: `Joined room:${normalized}. Open another tab with the same code for live sync.`,
-        type: 'system',
-        timestamp: Date.now(),
-      },
-    ]);
-    roomClientRef.current.connect(normalized, (ev) => {
-      if (ev.kind === 'playback' && ev.state) {
-        const s = ev.state;
-        const targetPos = compensateDrift(s.positionSec, s.updatedAt, s.isPlaying);
-        if (s.track) {
-          audioEngine.loadTrack(s.track, s.isPlaying);
-          audioEngine.seek(targetPos);
-          setIsPlaying(s.isPlaying);
-          setCurrentTime(targetPos);
-        }
-      } else if (ev.kind === 'chat' && ev.message) {
-        setChatMessages((prev) => [...prev, ev.message!]);
-      } else if (ev.kind === 'presence' && ev.participant) {
-        setParticipants((prev) =>
-          prev.some((p) => p.id === ev.participant!.id) ? prev : [...prev, ev.participant!],
-        );
-      }
-    });
+
+    const resolvedCode = isHost
+      ? await roomClientRef.current.createRoom(
+          me,
+          { track: currentTrack, isPlaying, positionSec: currentTime },
+          handleRoomEvent,
+        )
+      : await roomClientRef.current.joinRoom(code, me, handleRoomEvent);
+
+    setRoomCode(resolvedCode);
     roomClientRef.current.send({ kind: 'presence', participant: me });
   };
 
   const leaveRoom = () => {
     roomClientRef.current.disconnect();
     setRoomCode(null);
+    setRoomStatus('disconnected');
     setParticipants([]);
     setChatMessages([]);
   };
@@ -864,7 +902,7 @@ export default function App() {
     return (
       <>
         <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
-        <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
+        <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} />
         <NotFoundGlass onGoHome={() => (window.location.href = '/')} />
       </>
     );
@@ -875,7 +913,7 @@ export default function App() {
   return (
     <>
       <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
-      <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
+      <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} />
 
       <div className="mw-shell">
         <aside className="mw-sidebar" aria-label="Primary Navigation">
@@ -974,6 +1012,7 @@ export default function App() {
                 recentlyPlayed={recentlyPlayed}
                 youtubeSeeds={youtubeSeeds}
                 favorites={favorites}
+                downloadedIds={downloadedIds}
                 downloadStates={downloadStates}
                 onPlayTrack={(t, radio) => playTrackNow(t, radio)}
                 onPlayMix={(tracks) => playMixNow(tracks)}
@@ -986,6 +1025,7 @@ export default function App() {
             {activeView === 'search' && (
               <SearchView
                 favorites={favorites}
+                downloadedIds={downloadedIds}
                 onPlayTrack={(t, radio) => playTrackNow(t, radio)}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
@@ -1067,8 +1107,20 @@ export default function App() {
                 lyricScale={appearance.lyricScale}
                 beatSyncEnabled={appearance.beatSync.enabled}
                 audioStats={audioStats}
+                palette={artworkPalette}
                 roomCode={roomCode}
                 participantCount={participants.length}
+                isDownloaded={currentTrack ? downloadedIds.includes(currentTrack.id) : false}
+                onToggleStyleQuick={() => {
+                  hapticLight();
+                  setAppearance((p) => ({
+                    ...p,
+                    playerStyle:
+                      p.playerStyle === 'immersive-full-bleed'
+                        ? 'classic-glow'
+                        : 'immersive-full-bleed',
+                  }));
+                }}
                 onTogglePlay={togglePlay}
                 onPrev={handlePrev}
                 onNext={handleNext}
@@ -1217,7 +1269,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`icon-btn ${downloadStates[currentTrack.id] === 'done' ? 'active' : ''}`}
+                className={`icon-btn ${downloadedIds.includes(currentTrack.id) || downloadStates[currentTrack.id] === 'done' ? 'active' : ''}`}
                 style={{ width: 34, height: 34 }}
                 disabled={downloadStates[currentTrack.id] === 'loading'}
                 onClick={(e) => {
@@ -1225,19 +1277,19 @@ export default function App() {
                   hapticDouble();
                   void handleDownloadTrack(currentTrack, '320kbps');
                 }}
-                aria-label="Download"
+                aria-label={downloadedIds.includes(currentTrack.id) ? 'Already downloaded' : 'Download'}
                 title={
                   downloadStates[currentTrack.id] === 'loading'
                     ? 'Downloading...'
-                    : downloadStates[currentTrack.id] === 'done'
+                    : downloadedIds.includes(currentTrack.id) || downloadStates[currentTrack.id] === 'done'
                       ? 'Downloaded'
                       : 'Download'
                 }
               >
                 {downloadStates[currentTrack.id] === 'loading' ? (
                   <Loader2 size={15} className="spin-icon" />
-                ) : downloadStates[currentTrack.id] === 'done' ? (
-                  <Check size={15} />
+                ) : downloadedIds.includes(currentTrack.id) || downloadStates[currentTrack.id] === 'done' ? (
+                  <CheckCircle2 size={15} color="#34d399" />
                 ) : (
                   <Download size={15} />
                 )}
@@ -1395,10 +1447,11 @@ export default function App() {
         services={services}
         session={session}
         roomCode={roomCode}
+        roomStatus={roomStatus}
         participants={participants}
         chatMessages={chatMessages}
-        onCreateRoom={() => connectToRoom(generateRoomCode(), true)}
-        onJoinRoom={(code) => connectToRoom(code, false)}
+        onCreateRoom={() => void connectToRoom(generateRoomCode(), true)}
+        onJoinRoom={(code) => void connectToRoom(code, false)}
         onLeaveRoom={leaveRoom}
         onSendChat={(text) => {
           if (!roomCode) return;
