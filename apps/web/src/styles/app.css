@@ -144,26 +144,28 @@ button {
 }
 
 /* ==========================================================================
-   Device-Adaptive Shell: Desktop Left Sidebar + Persistent Player Bar
-   Mobile / Tablet: Floating Frosted Bottom Dock + Compact Header
+   Device-Adaptive Shell: FIXED Desktop Left Sidebar + Scrolling Main Area
+   Mobile / Tablet: FIXED Floating Frosted Bottom Dock + Mini Player
    ========================================================================== */
 .mw-shell {
   position: relative;
   z-index: 2;
   min-height: 100vh;
-  display: grid;
-  grid-template-columns: 238px 1fr;
 }
 
-/* Desktop Left Sidebar Rail */
+/* Desktop Left Sidebar Rail — ALWAYS FIXED, NEVER SCROLLS */
 .mw-sidebar {
-  position: sticky;
+  position: fixed;
   top: 0;
-  height: 100vh;
+  left: 0;
+  bottom: 0;
+  width: 238px;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   gap: 18px;
-  padding: 20px 14px 104px;
+  padding: 20px 14px 108px;
+  overflow-y: auto;
   background: var(--nav-bg);
   border-right: var(--border-width) var(--border-style) var(--border-color);
   backdrop-filter: blur(var(--backdrop-blur));
@@ -248,12 +250,14 @@ button {
   gap: 8px;
 }
 
-/* Main Content Column */
+/* Main Content Column — Only this scrolls while sidebar & bars stay locked */
 .mw-main-col {
+  margin-left: 238px;
   min-width: 0;
+  min-height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 18px clamp(16px, 3vw, 38px) 124px;
+  padding: 18px clamp(16px, 3vw, 38px) 136px;
   gap: 18px;
 }
 
@@ -858,6 +862,66 @@ button {
 
 .neon-progress-wrap.compact .neon-track {
   height: 4px;
+}
+
+/* Mini player spectrum + clean 3-zone layout */
+.mini-progress-stack {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding: 4px 0 2px;
+}
+
+.mini-spectrum-canvas {
+  position: absolute;
+  inset: -14px 36px 2px 36px;
+  width: calc(100% - 72px);
+  height: 36px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mini-progress-stack .neon-progress-wrap {
+  position: relative;
+  z-index: 1;
+}
+
+.np-transport-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.np-secondary-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.np-secondary-controls .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.spin-icon {
+  animation: spinDisc 0.9s linear infinite;
+}
+
+.mini-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mini-vol-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
 }
 
 /* ==========================================================================
@@ -2002,9 +2066,6 @@ button {
    Hides desktop left sidebar & shows floating frosted bottom dock bar
    ========================================================================== */
 @media (max-width: 1023px) {
-  .mw-shell {
-    grid-template-columns: 1fr;
-  }
   .mw-sidebar {
     display: none;
   }
@@ -2012,10 +2073,11 @@ button {
     display: flex;
   }
   .mw-main-col {
-    padding: 12px 14px 164px;
+    margin-left: 0;
+    padding: 12px 14px 176px;
   }
   .mw-main-col.is-fullscreen {
-    padding: 12px 14px 92px;
+    padding: 12px 14px 96px;
   }
   .mw-mini-player {
     left: 12px;

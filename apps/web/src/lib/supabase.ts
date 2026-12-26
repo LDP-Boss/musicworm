@@ -15,6 +15,7 @@ export interface AuthSession {
   avatarUrl?: string;
   provider?: string;
   accessToken?: string;
+  providerToken?: string; // Google OAuth token (youtube.readonly)
   refreshToken?: string;
   expiresAt?: number;
 }
@@ -44,6 +45,7 @@ export function createGuestSession(): AuthSession {
 
 interface SupabaseAuthResponse {
   access_token?: string;
+  provider_token?: string;
   refresh_token?: string;
   expires_in?: number;
   user?: {
@@ -84,6 +86,7 @@ function toAuthSession(data: SupabaseAuthResponse): AuthSession {
     avatarUrl: user.user_metadata?.avatar_url,
     provider: user.app_metadata?.provider || 'email',
     accessToken: data.access_token,
+    providerToken: data.provider_token,
     refreshToken: data.refresh_token,
     expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
   };
@@ -165,13 +168,14 @@ export async function verifyEmailOtp(email: string, token: string): Promise<Auth
 export function startGoogleOAuth(): void {
   assertConfigured();
   const redirectTo = window.location.origin + window.location.pathname;
+  const scope = 'https://www.googleapis.com/auth/youtube.readonly';
   const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(
     redirectTo,
-  )}`;
+  )}&scopes=${encodeURIComponent(scope)}&access_type=offline&prompt=consent`;
   window.location.href = url;
 }
 
-/** Recovers session returned in URL hash after Google OAuth redirect. */
+/** Recovers session + Google provider_token returned in URL hash after OAuth redirect. */
 export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> {
   if (!SUPABASE_CONFIGURED || typeof window === 'undefined') return null;
   const hash = window.location.hash;
@@ -179,6 +183,7 @@ export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> 
 
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const accessToken = params.get('access_token');
+  const providerToken = params.get('provider_token') || undefined;
   const refreshToken = params.get('refresh_token') || undefined;
   const expiresIn = Number(params.get('expires_in') || 3600);
   if (!accessToken) return null;
@@ -195,10 +200,93 @@ export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> 
 
   return toAuthSession({
     access_token: accessToken,
+    provider_token: providerToken,
     refresh_token: refreshToken,
     expires_in: expiresIn,
     user,
   });
+}
+
+export interface YouTubeInterests {
+  queries: string[];
+  likedCount: number;
+  playlistCount: number;
+  subscriptionCount: number;
+}
+
+/**
+ * Uses the user's Google OAuth provider_token (youtube.readonly scope)
+ * to read liked music videos (categoryId === "10"), playlists, and subscriptions
+ * directly from YouTube Data API v3. Never exposes or hardcodes secrets.
+ */
+export async function fetchYouTubeMusicInterests(
+  providerToken?: string,
+): Promise<YouTubeInterests | null> {
+  if (!providerToken) return null;
+  const headers = { Authorization: `Bearer ${providerToken}` };
+  try {
+    const [likesRes, plRes, subRes] = await Promise.allSettled([
+      fetch(
+        'https://www.googleapis.com/youtube/v3/videos?myRating=like&part=snippet&maxResults=20',
+        { headers },
+      ),
+      fetch(
+        'https://www.googleapis.com/youtube/v3/playlists?mine=true&part=snippet&maxResults=10',
+        { headers },
+      ),
+      fetch(
+        'https://www.googleapis.com/youtube/v3/subscriptions?mine=true&part=snippet&maxResults=12',
+        { headers },
+      ),
+    ]);
+
+    const seeds: string[] = [];
+    let likedCount = 0;
+    let playlistCount = 0;
+    let subscriptionCount = 0;
+
+    if (likesRes.status === 'fulfilled' && likesRes.value.ok) {
+      const json = (await likesRes.value.json()) as {
+        items?: Array<{ snippet?: { categoryId?: string; title?: string; channelTitle?: string } }>;
+      };
+      const musicLikes = (json.items ?? []).filter((i) => i.snippet?.categoryId === '10');
+      likedCount = musicLikes.length;
+      for (const item of musicLikes.slice(0, 6)) {
+        const cleanTitle = (item.snippet?.title ?? '').split('|')[0].split('(')[0].trim();
+        if (cleanTitle) seeds.push(cleanTitle);
+        else if (item.snippet?.channelTitle) seeds.push(item.snippet.channelTitle);
+      }
+    }
+
+    if (plRes.status === 'fulfilled' && plRes.value.ok) {
+      const json = (await plRes.value.json()) as {
+        items?: Array<{ snippet?: { title?: string } }>;
+      };
+      playlistCount = (json.items ?? []).length;
+      for (const p of (json.items ?? []).slice(0, 3)) {
+        if (p.snippet?.title) seeds.push(p.snippet.title);
+      }
+    }
+
+    if (subRes.status === 'fulfilled' && subRes.value.ok) {
+      const json = (await subRes.value.json()) as {
+        items?: Array<{ snippet?: { title?: string } }>;
+      };
+      subscriptionCount = (json.items ?? []).length;
+      for (const s of (json.items ?? []).slice(0, 4)) {
+        if (s.snippet?.title) seeds.push(s.snippet.title.replace(/ - Topic$/i, ''));
+      }
+    }
+
+    const uniqueSeeds = [...new Set(seeds.map((s) => s.trim()).filter(Boolean))];
+    if (!uniqueSeeds.length && !likedCount && !playlistCount && !subscriptionCount) {
+      return null;
+    }
+
+    return { queries: uniqueSeeds, likedCount, playlistCount, subscriptionCount };
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutSupabase(session: AuthSession): Promise<void> {

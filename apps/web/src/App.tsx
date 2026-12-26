@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bug,
+  Check,
   Compass,
   Disc3,
+  Download,
   Heart,
   Library,
-  ListPlus,
+  ListMusic,
+  Loader2,
   Pause,
   Play,
   Search,
@@ -38,6 +41,7 @@ import {
   LibraryView,
   SearchView,
 } from './components/MainViews';
+import { MiniSpectrumCanvas } from './components/MiniSpectrumCanvas';
 import { NeonProgressLine } from './components/NeonProgressLine';
 import { NowPlayingView } from './components/NowPlayingView';
 import { ParticleCanvas } from './components/ParticleCanvas';
@@ -49,10 +53,12 @@ import {
   fetchTrackLyrics,
   normalizeTrack,
   resolveTrackStream,
+  searchTracks,
   subscribeApiDebug,
 } from './lib/api';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
 import { applyAlbumArtSync } from './lib/colorSync';
+import { downloadTrackFile } from './lib/download';
 import {
   hapticDouble,
   hapticLight,
@@ -65,6 +71,7 @@ import {
   type AuthSession,
   compensateDrift,
   createGuestSession,
+  fetchYouTubeMusicInterests,
   generateRoomCode,
   ListenTogetherClient,
   pullCloudLibrary,
@@ -210,6 +217,8 @@ export default function App() {
   );
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [downloadStates, setDownloadStates] = useState<Record<string, 'loading' | 'done' | 'error'>>({});
+  const [youtubeSeeds, setYoutubeSeeds] = useState<string[]>([]);
   const [services, setServices] = useState<ConnectedService[]>(INITIAL_SERVICES);
   const [session, setSession] = useState<AuthSession>(() =>
     readWithFallback('opplayer:session', 'musicworm:session', createGuestSession()),
@@ -281,14 +290,24 @@ export default function App() {
     }
   }, []);
 
-  // Recover OAuth redirect session from Supabase URL hash on boot
+  const loadYouTubePersonalization = useCallback(async (activeSession: AuthSession) => {
+    if (!activeSession.providerToken) return;
+    const yt = await fetchYouTubeMusicInterests(activeSession.providerToken);
+    if (yt?.queries?.length) {
+      setYoutubeSeeds(yt.queries);
+    }
+  }, []);
+
+  // Recover OAuth redirect session + Google YouTube Music interests on boot
   useEffect(() => {
     void recoverOAuthSessionFromUrl().then((oauthSession) => {
       if (oauthSession) {
         setSession(oauthSession);
         void syncFromCloud(oauthSession);
+        void loadYouTubePersonalization(oauthSession);
       } else if (session.mode === 'supabase') {
         void syncFromCloud(session);
+        void loadYouTubePersonalization(session);
       }
     });
   }, []);
@@ -382,18 +401,83 @@ export default function App() {
     [queue, session.displayName],
   );
 
+  const normalizeTrackKey = (t: Track) => {
+    const title = t.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const artist = t.artist.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+    return `${title}::${artist}`;
+  };
+
+  const shuffleList = <T,>(items: T[]): T[] => {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  };
+
   const refillRadioIfNeeded = useCallback(
     async (seed: Track, currentQueueLen: number, idx: number, force = false) => {
       if (!force && (!autoplayRadio || currentQueueLen - idx - 1 > 2)) return;
-      const radio = await fetchRadioRecommendations(seed, 8);
-      if (!radio.tracks.length) return;
+
+      const seenIds = new Set<string>([
+        seed.id,
+        ...queue.map((t) => t.id),
+        ...recentlyPlayed.map((t) => t.id),
+      ]);
+      const seenKeys = new Set<string>([
+        normalizeTrackKey(seed),
+        ...queue.map(normalizeTrackKey),
+        ...recentlyPlayed.map(normalizeTrackKey),
+      ]);
+
+      const filterFresh = (items: Track[]): Track[] => {
+        const out: Track[] = [];
+        for (const t of items) {
+          const key = normalizeTrackKey(t);
+          if (seenIds.has(t.id) || seenKeys.has(key)) continue;
+          seenIds.add(t.id);
+          seenKeys.add(key);
+          out.push(t);
+        }
+        return out;
+      };
+
+      const radio = await fetchRadioRecommendations(seed, 10);
+      let additions = filterFresh(radio.tracks);
+
+      // If too few unique songs came back, run varied secondary broader queries
+      if (additions.length < 5) {
+        const primaryArtist = seed.artist.split(',')[0].trim();
+        const queries = [
+          primaryArtist ? `${primaryArtist} hits` : '',
+          seed.album && seed.album !== 'Single' ? seed.album : '',
+          seed.language ? `${seed.language} trending songs` : '',
+          youtubeSeeds[0] ?? '',
+          'Telugu melody hits',
+        ].filter(Boolean);
+
+        const searchBatches = await Promise.allSettled(
+          queries.slice(0, 3).map((q) => searchTracks(q, { limit: 12 })),
+        );
+        for (const b of searchBatches) {
+          if (b.status === 'fulfilled') {
+            additions = [...additions, ...filterFresh(b.value.results)];
+          }
+        }
+      }
+
+      if (!additions.length) return;
+      const shuffled = shuffleList(additions).slice(0, 10);
+
       setQueue((prev) => {
         const ids = new Set(prev.map((t) => t.id));
-        const additions = radio.tracks.filter((t) => !ids.has(t.id));
-        return additions.length ? [...prev, ...additions] : prev;
+        const keys = new Set(prev.map(normalizeTrackKey));
+        const safe = shuffled.filter((t) => !ids.has(t.id) && !keys.has(normalizeTrackKey(t)));
+        return safe.length ? [...prev, ...safe] : prev;
       });
     },
-    [autoplayRadio],
+    [autoplayRadio, queue, recentlyPlayed, youtubeSeeds],
   );
 
   const playTrackNow = useCallback(
@@ -607,22 +691,51 @@ export default function App() {
     }
   };
 
+  const handleDownloadTrack = useCallback(async (track: Track, quality: AudioQuality = '320kbps') => {
+    setDownloadStates((prev) => ({ ...prev, [track.id]: 'loading' }));
+    const dlId = `dl-${track.id}`;
+    setDownloads((prev) => [
+      {
+        id: dlId,
+        track,
+        quality,
+        status: 'downloading',
+        progress: 25,
+        addedAt: new Date().toISOString(),
+      },
+      ...prev.filter((d) => d.track.id !== track.id),
+    ]);
+
+    const result = await downloadTrackFile(track);
+    if (result.ok) {
+      setDownloadStates((prev) => ({ ...prev, [track.id]: 'done' }));
+      setDownloads((prev) =>
+        prev.map((d) => (d.id === dlId ? { ...d, status: 'completed', progress: 100 } : d)),
+      );
+      setTimeout(() => {
+        setDownloadStates((prev) => {
+          const copy = { ...prev };
+          if (copy[track.id] === 'done') delete copy[track.id];
+          return copy;
+        });
+      }, 3500);
+    } else {
+      setDownloadStates((prev) => ({ ...prev, [track.id]: 'error' }));
+      setDownloads((prev) =>
+        prev.map((d) => (d.id === dlId ? { ...d, status: 'failed', progress: 0, error: result.error } : d)),
+      );
+      setActiveError({
+        id: `dl-err-${Date.now()}`,
+        title: 'Download Failed',
+        userMessage: result.error || `Could not download "${track.title}".`,
+        code: 'DOWNLOAD_ERROR',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+    }
+  }, []);
+
   const enqueueDownload = (track: Track, quality: AudioQuality) => {
-    setDownloads((prev) =>
-      prev.some((d) => d.track.id === track.id)
-        ? prev
-        : [
-            {
-              id: `dl-${Date.now()}`,
-              track,
-              quality,
-              status: 'downloading',
-              progress: 10,
-              addedAt: new Date().toISOString(),
-            },
-            ...prev,
-          ],
-    );
+    void handleDownloadTrack(track, quality);
   };
 
   const connectToRoom = (code: string, isHost: boolean) => {
@@ -680,7 +793,7 @@ export default function App() {
   if (isNotFound) {
     return (
       <>
-        <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} />
+        <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
         <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
         <NotFoundGlass onGoHome={() => (window.location.href = '/')} />
       </>
@@ -691,7 +804,7 @@ export default function App() {
 
   return (
     <>
-      <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} />
+      <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
       <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
 
       <div className="mw-shell">
@@ -789,7 +902,9 @@ export default function App() {
               <DiscoverView
                 currentTrack={currentTrack}
                 recentlyPlayed={recentlyPlayed}
+                youtubeSeeds={youtubeSeeds}
                 favorites={favorites}
+                downloadStates={downloadStates}
                 onPlayTrack={(t, radio) => playTrackNow(t, radio)}
                 onPlayMix={(tracks) => playMixNow(tracks)}
                 onToggleFavorite={toggleFavorite}
@@ -918,6 +1033,8 @@ export default function App() {
                     prev ? null : { x: Math.min(window.innerWidth - 286, rect.left), y: Math.max(16, rect.top - 180) },
                   );
                 }}
+                onDownloadTrack={(t) => void handleDownloadTrack(t, '320kbps')}
+                downloadStatus={currentTrack ? downloadStates[currentTrack.id] : undefined}
                 onOpenAppearance={() => {
                   hapticLight();
                   setSettingsTab('appearance');
@@ -969,6 +1086,7 @@ export default function App() {
                     handlePrev();
                   }}
                   aria-label="Previous"
+                  title="Previous"
                 >
                   <SkipBack size={15} />
                 </button>
@@ -981,6 +1099,7 @@ export default function App() {
                     togglePlay();
                   }}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
+                  title={isPlaying ? 'Pause' : 'Play'}
                 >
                   {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />}
                 </button>
@@ -994,63 +1113,95 @@ export default function App() {
                     handleNext();
                   }}
                   aria-label="Next"
+                  title="Next"
                 >
                   <SkipForward size={15} />
                 </button>
               </div>
-              <NeonProgressLine
-                compact
-                currentTime={currentTime}
-                duration={currentTrack.duration || audioEngine.getDuration() || 1}
-                onSeek={handleSeek}
-              />
+              <div className="mini-progress-stack">
+                <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} />
+                <NeonProgressLine
+                  compact
+                  currentTime={currentTime}
+                  duration={currentTrack.duration || audioEngine.getDuration() || 1}
+                  onSeek={handleSeek}
+                />
+              </div>
             </div>
 
             <div className="mini-right" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 32, height: 32 }}
+                className={`icon-btn ${isFav ? 'active' : ''}`}
+                style={{ width: 34, height: 34 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   hapticMedium();
                   toggleFavorite(currentTrack);
                 }}
                 aria-label="Favorite"
+                title="Favorite"
               >
                 <Heart size={15} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
               </button>
               <button
                 type="button"
+                className={`icon-btn ${downloadStates[currentTrack.id] === 'done' ? 'active' : ''}`}
+                style={{ width: 34, height: 34 }}
+                disabled={downloadStates[currentTrack.id] === 'loading'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  hapticDouble();
+                  void handleDownloadTrack(currentTrack, '320kbps');
+                }}
+                aria-label="Download"
+                title={
+                  downloadStates[currentTrack.id] === 'loading'
+                    ? 'Downloading...'
+                    : downloadStates[currentTrack.id] === 'done'
+                      ? 'Downloaded'
+                      : 'Download'
+                }
+              >
+                {downloadStates[currentTrack.id] === 'loading' ? (
+                  <Loader2 size={15} className="spin-icon" />
+                ) : downloadStates[currentTrack.id] === 'done' ? (
+                  <Check size={15} />
+                ) : (
+                  <Download size={15} />
+                )}
+              </button>
+              <button
+                type="button"
                 className="icon-btn"
-                style={{ width: 32, height: 32 }}
+                style={{ width: 34, height: 34 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   hapticLight();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setPlaylistPopoverPos((prev) =>
-                    prev ? null : { x: Math.min(window.innerWidth - 286, rect.left - 180), y: rect.top - 180 },
-                  );
+                  setActiveView('now-playing');
                 }}
-                aria-label="Add to Playlist"
+                aria-label="Open Queue & Player"
+                title="Queue & Fullscreen"
               >
-                <ListPlus size={15} />
+                <ListMusic size={15} />
               </button>
-              <Volume2 size={15} color="var(--text-muted)" />
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={volume}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setVolume(v);
-                  audioEngine.setVolume(v);
-                }}
-                style={{ width: 92, accentColor: 'var(--bg-accent)' }}
-                aria-label="Volume"
-              />
+              <div className="mini-vol-group">
+                <Volume2 size={15} color="var(--text-muted)" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={volume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setVolume(v);
+                    audioEngine.setVolume(v);
+                  }}
+                  style={{ width: 82, accentColor: 'var(--bg-accent)' }}
+                  aria-label="Volume"
+                />
+              </div>
             </div>
           </footer>
         )}
@@ -1233,6 +1384,9 @@ export default function App() {
           setSession(nextSession);
           if (nextSession.mode === 'supabase') {
             void syncFromCloud(nextSession);
+            void loadYouTubePersonalization(nextSession);
+          } else {
+            setYoutubeSeeds([]);
           }
         }}
         onSyncLibraryNow={() => {

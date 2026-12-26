@@ -3,11 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   Captions,
+  Check,
   Compass,
   Disc3,
+  Download,
   Heart,
   ListMusic,
   ListPlus,
+  Loader2,
   Palette,
   Pause,
   Play,
@@ -57,6 +60,8 @@ interface Props {
   onRemoveQueueItem: (idx: number) => void;
   onRefillRadio: () => void;
   onOpenPlaylistPopover: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onDownloadTrack: (track: Track) => void;
+  downloadStatus?: 'loading' | 'done' | 'error';
   onOpenAppearance: () => void;
   onGoHome: () => void;
   onGoSearch: () => void;
@@ -166,31 +171,8 @@ export function NowPlayingView(props: Props) {
         duration={track.duration || 200}
         onSeek={props.onSeek}
       />
-      <div className="np-transport">
-        <button
-          type="button"
-          className={`icon-btn ${isFav ? 'active' : ''}`}
-          onClick={() => {
-            hapticMedium();
-            props.onToggleFavorite();
-          }}
-          aria-label="Favorite"
-          title="Favorite"
-        >
-          <Heart size={17} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${shuffle ? 'active' : ''}`}
-          onClick={() => {
-            hapticLight();
-            props.onToggleShuffle();
-          }}
-          aria-label="Shuffle"
-          title="Shuffle"
-        >
-          <Shuffle size={16} />
-        </button>
+      {/* Primary Transport Row */}
+      <div className="np-transport-primary">
         <button
           type="button"
           className="icon-btn"
@@ -231,17 +213,43 @@ export function NowPlayingView(props: Props) {
         >
           <SkipForward size={20} />
         </button>
+      </div>
+
+      {/* Balanced Secondary Actions Row */}
+      <div className="np-secondary-controls">
         <button
           type="button"
-          className={`icon-btn ${repeat ? 'active' : ''}`}
+          className={`icon-btn ${isFav ? 'active' : ''}`}
           onClick={() => {
-            hapticLight();
-            props.onToggleRepeat();
+            hapticMedium();
+            props.onToggleFavorite();
           }}
-          aria-label="Repeat"
-          title="Repeat"
+          aria-label="Favorite"
+          title="Favorite"
         >
-          <Repeat size={16} />
+          <Heart size={16} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${props.downloadStatus === 'done' ? 'active' : ''}`}
+          onClick={() => props.onDownloadTrack(track)}
+          disabled={props.downloadStatus === 'loading'}
+          aria-label="Download track"
+          title={
+            props.downloadStatus === 'loading'
+              ? 'Downloading...'
+              : props.downloadStatus === 'done'
+                ? 'Downloaded'
+                : 'Download'
+          }
+        >
+          {props.downloadStatus === 'loading' ? (
+            <Loader2 size={16} className="spin-icon" />
+          ) : props.downloadStatus === 'done' ? (
+            <Check size={16} />
+          ) : (
+            <Download size={16} />
+          )}
         </button>
         <button
           type="button"
@@ -254,7 +262,7 @@ export function NowPlayingView(props: Props) {
           aria-pressed={captionsExpanded}
           title={captionsExpanded ? 'Captions: Full Lyrics (ON)' : 'Captions: Single Line (OFF)'}
         >
-          <Captions size={17} />
+          <Captions size={16} />
         </button>
         <button
           type="button"
@@ -267,7 +275,31 @@ export function NowPlayingView(props: Props) {
           aria-expanded={queueOpen}
           title="Queue"
         >
-          <ListMusic size={17} />
+          <ListMusic size={16} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${shuffle ? 'active' : ''}`}
+          onClick={() => {
+            hapticLight();
+            props.onToggleShuffle();
+          }}
+          aria-label="Shuffle"
+          title="Shuffle"
+        >
+          <Shuffle size={15} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${repeat ? 'active' : ''}`}
+          onClick={() => {
+            hapticLight();
+            props.onToggleRepeat();
+          }}
+          aria-label="Repeat"
+          title="Repeat"
+        >
+          <Repeat size={15} />
         </button>
         <button
           type="button"
@@ -276,7 +308,7 @@ export function NowPlayingView(props: Props) {
           aria-label="Add to Playlist"
           title="Add to Playlist"
         >
-          <ListPlus size={17} />
+          <ListPlus size={16} />
         </button>
       </div>
     </div>

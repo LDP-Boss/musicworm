@@ -237,6 +237,10 @@ app.get('/proxy/audio', async (c) => {
   headers.set('Accept-Ranges', 'bytes');
   const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
   headers.set('Content-Type', contentType);
+  if (c.req.query('download') === '1') {
+    const rawName = (c.req.query('filename') || 'opplayer-track.mp3').replace(/["\r\n\\/:*?<>|]/g, '_');
+    headers.set('Content-Disposition', `attachment; filename="${rawName}"`);
+  }
   const contentRange = upstream.headers.get('content-range');
   if (contentRange) headers.set('Content-Range', contentRange);
   const contentLength = upstream.headers.get('content-length');

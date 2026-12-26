@@ -383,6 +383,15 @@ export async function lookupMusicBrainz(title: string, artist: string) {
   });
 }
 
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 export async function buildRadioQueue(
   seedTitle: string,
   seedArtist: string,
@@ -391,33 +400,49 @@ export async function buildRadioQueue(
 ): Promise<{ tracks: Track[]; sourcesUsed: string[] }> {
   const sourcesUsed: string[] = [];
   const candidates: Track[] = [];
+  const primaryArtist = seedArtist.split(',')[0].trim() || seedArtist;
+  const seedKey = `${seedTitle.toLowerCase().replace(/[^a-z0-9]/g, '')}::${primaryArtist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
-  const [similarNames, saavnRes] = await Promise.allSettled([
-    fetchLastFmSimilar(seedTitle, seedArtist, 6),
-    searchJioSaavn(`${seedArtist} ${seedTitle}`, 6),
+  const [similarNames, artistHits, broaderHits] = await Promise.allSettled([
+    fetchLastFmSimilar(seedTitle, primaryArtist, 8),
+    primaryArtist ? searchJioSaavn(`${primaryArtist} hits`, 10) : Promise.resolve([]),
+    searchJioSaavn(`${primaryArtist} telugu melody`, 8),
   ]);
 
   if (similarNames.status === 'fulfilled' && similarNames.value.length) {
     sourcesUsed.push('lastfm');
     const resolved = await Promise.allSettled(
-      similarNames.value.slice(0, 5).map((q) => searchJioSaavn(q, 1)),
+      similarNames.value.slice(0, 6).map((q) => searchJioSaavn(q, 2)),
     );
     for (const r of resolved) {
       if (r.status === 'fulfilled') candidates.push(...r.value);
     }
   }
 
-  if (saavnRes.status === 'fulfilled' && saavnRes.value.length) {
-    sourcesUsed.push('jiosaavn');
-    candidates.push(...saavnRes.value);
+  if (artistHits.status === 'fulfilled' && artistHits.value.length) {
+    sourcesUsed.push('jiosaavn-artist');
+    candidates.push(...artistHits.value);
   }
 
-  // Always top up with fallback catalog so radio never returns empty offline/without keys
-  if (candidates.length < limit) {
+  if (broaderHits.status === 'fulfilled' && broaderHits.value.length) {
+    sourcesUsed.push('jiosaavn-broad');
+    candidates.push(...broaderHits.value);
+  }
+
+  const deduped = deduplicateTracks(candidates).filter((t) => {
+    if (t.id === seedId) return false;
+    const tKey = `${t.title.toLowerCase().replace(/[^a-z0-9]/g, '')}::${t.artist.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    return tKey !== seedKey;
+  });
+
+  if (deduped.length < limit) {
     sourcesUsed.push('catalog-radio');
-    candidates.push(...FALLBACK_CATALOG.filter((t) => t.id !== seedId));
+    const fallback = FALLBACK_CATALOG.filter((t) => t.id !== seedId);
+    return {
+      tracks: deduplicateTracks([...shuffleArray(deduped), ...shuffleArray(fallback)]).slice(0, limit),
+      sourcesUsed,
+    };
   }
 
-  const deduped = deduplicateTracks(candidates).filter((t) => t.id !== seedId);
-  return { tracks: deduped.slice(0, limit), sourcesUsed };
+  return { tracks: shuffleArray(deduped).slice(0, limit), sourcesUsed };
 }

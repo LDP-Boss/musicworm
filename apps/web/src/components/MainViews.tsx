@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   Clock,
   Disc3,
   Download,
   FolderOpen,
   Heart,
   ListMusic,
+  Loader2,
   Pause,
   Play,
   Plus,
@@ -48,7 +50,9 @@ interface AutoMix {
 export function DiscoverView({
   currentTrack,
   recentlyPlayed,
+  youtubeSeeds,
   favorites,
+  downloadStates,
   onPlayTrack,
   onPlayMix,
   onToggleFavorite,
@@ -57,7 +61,9 @@ export function DiscoverView({
 }: {
   currentTrack: Track | null;
   recentlyPlayed: Track[];
+  youtubeSeeds: string[];
   favorites: Track[];
+  downloadStates: Record<string, 'loading' | 'done' | 'error'>;
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
   onPlayMix: (tracks: Track[], title: string) => void;
   onToggleFavorite: (t: Track) => void;
@@ -71,10 +77,11 @@ export function DiscoverView({
   const [refreshTick, setRefreshTick] = useState(0);
 
   const seedQuery = useMemo(() => {
+    if (youtubeSeeds.length) return youtubeSeeds[0];
     const latest = recentlyPlayed[0];
-    if (latest) return `${latest.artist.split(',')[0].trim()} ${latest.language || ''}`.trim();
+    if (latest) return `${latest.artist.split(',')[0].trim()} hits`.trim();
     return 'Telugu trending hits';
-  }, [recentlyPlayed]);
+  }, [youtubeSeeds, recentlyPlayed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -176,9 +183,11 @@ export function DiscoverView({
         <div>
           <h2 style={{ fontSize: '1.55rem' }}>Home</h2>
           <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-            {recentlyPlayed.length
-              ? `Inspired by ${recentlyPlayed[0].artist}`
-              : 'Fresh picks & trending tracks'}
+            {youtubeSeeds.length
+              ? `Personalized from your YouTube Music interests (${youtubeSeeds[0]})`
+              : recentlyPlayed.length
+                ? `Inspired by ${recentlyPlayed[0].artist}`
+                : 'Fresh picks & trending tracks'}
           </span>
         </div>
         <div className="chip-grid">
@@ -363,15 +372,28 @@ export function DiscoverView({
                       </button>
                       <button
                         type="button"
-                        className="icon-btn"
+                        className={`icon-btn ${downloadStates[t.id] === 'done' ? 'active' : ''}`}
                         style={{ width: 28, height: 28 }}
+                        disabled={downloadStates[t.id] === 'loading'}
                         onClick={() => {
                           hapticDouble();
                           onEnqueueDownload(t, '320kbps');
                         }}
-                        title="Download"
+                        title={
+                          downloadStates[t.id] === 'loading'
+                            ? 'Downloading...'
+                            : downloadStates[t.id] === 'done'
+                              ? 'Downloaded'
+                              : 'Download'
+                        }
                       >
-                        <Download size={13} />
+                        {downloadStates[t.id] === 'loading' ? (
+                          <Loader2 size={13} className="spin-icon" />
+                        ) : downloadStates[t.id] === 'done' ? (
+                          <Check size={13} />
+                        ) : (
+                          <Download size={13} />
+                        )}
                       </button>
                     </div>
                   </div>

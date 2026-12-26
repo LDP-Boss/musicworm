@@ -1090,7 +1090,7 @@ export function SettingsDrawer(props: Props) {
 
                     <button
                       type="button"
-                      className="pill-btn"
+                      className="pill-btn accent"
                       disabled={authBusy}
                       onClick={() => {
                         setAuthError(null);
@@ -1102,7 +1102,7 @@ export function SettingsDrawer(props: Props) {
                         }
                       }}
                     >
-                      Google OAuth
+                      Sign in with Google (YouTube Music)
                     </button>
 
                     <button
