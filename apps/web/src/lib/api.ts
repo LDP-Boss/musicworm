@@ -91,7 +91,7 @@ export async function searchTracks(query: string): Promise<SearchResponse> {
         demo: results.length || DEMO_TRACKS.length,
       },
       cached: false,
-      warnings: ['API router offline — serving built-in Music Worm demo catalog.'],
+      warnings: ['API router offline — serving built-in opplayer demo catalog.'],
       latencyMs: 0,
     };
   }

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Music Worm — 30 Full-Page UI Themes Engine
+   opplayer — 30 Full-Page UI Themes Engine
    Every theme explicitly defines surface, border, radius, shadow, typography,
    and button tokens on document.documentElement via data-theme="..." +
    data-mode="dark|light". Zero stale variable bleed across switches.

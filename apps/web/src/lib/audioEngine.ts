@@ -1,4 +1,4 @@
-import type { EqualizerSettings, Track, VibrationIntensity } from '@have-n/shared';
+import type { CrossfadeSettings, EqualizerSettings, Track, VibrationIntensity } from '@have-n/shared';
 import { EQ_BAND_FREQS, EQ_BAND_TYPES } from '../data/catalog';
 
 export interface AudioFrameStats {
@@ -51,7 +51,7 @@ const CHORD_SETS: Record<string, number[][]> = {
 
 const EMPTY_BARS = new Array(24).fill(0.08);
 
-class MusicWormAudioEngine {
+class OpplayerAudioEngine {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private masterGain: GainNode | null = null;
@@ -74,6 +74,11 @@ class MusicWormAudioEngine {
     preset: 'Flat',
     bands: [0, 0, 0, 0, 0],
   };
+  private crossfade: CrossfadeSettings = {
+    enabled: false,
+    durationSec: 4,
+  };
+  private crossfadeTimer: number | null = null;
 
   /**
    * Single shared AudioContext pipeline:
@@ -160,8 +165,31 @@ class MusicWormAudioEngine {
   public setVolume(v: number) {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.value = this.volume;
+      this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
     }
+  }
+
+  public setCrossfade(cf: CrossfadeSettings) {
+    this.crossfade = {
+      enabled: Boolean(cf.enabled),
+      durationSec: Math.max(0, Math.min(12, Number(cf.durationSec) || 0)),
+    };
+  }
+
+  private applyFadeIn() {
+    if (!this.crossfade.enabled || this.crossfade.durationSec <= 0 || !this.masterGain || !this.ctx) {
+      if (this.masterGain && this.ctx) {
+        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+      }
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const dur = Math.min(this.crossfade.durationSec, 12);
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueAtTime(0.001, now);
+    this.masterGain.gain.linearRampToValueAtTime(Math.max(0.001, this.volume), now + dur);
   }
 
   /**
@@ -195,6 +223,36 @@ class MusicWormAudioEngine {
   }
 
   public loadTrack(track: Track, autoPlay = true) {
+    if (this.crossfadeTimer !== null) {
+      clearTimeout(this.crossfadeTimer);
+      this.crossfadeTimer = null;
+    }
+    const hadTrackPlaying = this.isPlaying && this.currentTrack !== null;
+    const shouldFade =
+      hadTrackPlaying &&
+      autoPlay &&
+      this.crossfade.enabled &&
+      this.crossfade.durationSec > 0 &&
+      this.masterGain !== null &&
+      this.ctx !== null;
+
+    if (shouldFade) {
+      const fadeOutSec = Math.min(1.8, this.crossfade.durationSec * 0.35);
+      const now = this.ctx!.currentTime;
+      this.masterGain!.gain.cancelScheduledValues(now);
+      this.masterGain!.gain.setValueAtTime(Math.max(0.001, this.masterGain!.gain.value), now);
+      this.masterGain!.gain.linearRampToValueAtTime(0.001, now + fadeOutSec);
+      this.crossfadeTimer = window.setTimeout(() => {
+        this.crossfadeTimer = null;
+        this.loadTrackImmediate(track, true, true);
+      }, Math.round(fadeOutSec * 1000));
+      return;
+    }
+
+    this.loadTrackImmediate(track, autoPlay, hadTrackPlaying && autoPlay);
+  }
+
+  private loadTrackImmediate(track: Track, autoPlay: boolean, fadeIn: boolean) {
     this.stopSynthLoop();
     this.currentTrack = track;
     this.synthTimeOffset = 0;
@@ -210,6 +268,7 @@ class MusicWormAudioEngine {
       if (autoPlay) {
         this.attachMediaElementToGraph();
         this.resumeOnUserGesture();
+        if (fadeIn) this.applyFadeIn();
         void el.play().catch(() => {
           // Stream blocked or aborted
         });
@@ -223,6 +282,7 @@ class MusicWormAudioEngine {
       el.pause();
       if (autoPlay) {
         this.play();
+        if (fadeIn) this.applyFadeIn();
       } else {
         this.isPlaying = false;
       }
@@ -416,4 +476,4 @@ class MusicWormAudioEngine {
   }
 }
 
-export const audioEngine = new MusicWormAudioEngine();
+export const audioEngine = new OpplayerAudioEngine();

@@ -17,7 +17,7 @@ const AVATAR_COLORS = ['#67e8f9', '#a78bfa', '#f472b6', '#34d399', '#fbbf24', '#
 export function createGuestSession(): AuthSession {
   return {
     userId: `guest-${Math.random().toString(36).slice(2, 8)}`,
-    email: 'guest@musicworm.app',
+    email: 'guest@opplayer.app',
     displayName: 'Guest Listener',
     mode: 'guest',
     avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
@@ -45,7 +45,7 @@ export class ListenTogetherClient {
     this.disconnect();
     this.roomCode = roomCode.toUpperCase();
     if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`music-worm-room:${this.roomCode}`);
+      this.channel = new BroadcastChannel(`opplayer-room:${this.roomCode}`);
       this.channel.onmessage = (e) => {
         if (e.data) onEvent(e.data as RoomEventPayload);
       };

@@ -170,6 +170,11 @@ export interface EqualizerSettings {
   bands: number[]; // 5 bands in dB (-12..+12): 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz
 }
 
+export interface CrossfadeSettings {
+  enabled: boolean;
+  durationSec: number; // 0..12
+}
+
 export interface WallpaperSettings {
   enabled: boolean;
   id?: string;

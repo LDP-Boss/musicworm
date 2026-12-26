@@ -24,7 +24,7 @@ export function NotFoundGlass({ onGoHome }: { onGoHome: () => void }) {
           Frequency Lost
         </h1>
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', margin: '0 0 22px' }}>
-          This route drifted beyond the Music Worm sanctuary. Head back to your live atmosphere.
+          This route drifted beyond the opplayer sanctuary. Head back to your live atmosphere.
         </p>
         <button type="button" className="pill-btn accent" onClick={onGoHome}>
           <Home size={15} /> Return to Now Playing
@@ -134,7 +134,7 @@ export function DebugDrawer({
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#67e8f9' }}>
-          <Bug size={14} /> Music Worm Debug (?debug=1)
+          <Bug size={14} /> opplayer Debug (?debug=1)
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
           <button type="button" className="chip" onClick={onClear} style={{ padding: '4px 8px' }}>

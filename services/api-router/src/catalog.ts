@@ -31,7 +31,7 @@ export const FALLBACK_CATALOG: Track[] = [
     id: 'demo-cloud-sanctuary',
     source: 'demo',
     title: 'Cloud Sanctuary',
-    artist: 'Music Worm Collective',
+    artist: 'opplayer Collective',
     album: 'Atmospheres Vol. I',
     duration: 214,
     artworkUrl: artSvgDataUri('Cloud Sanctuary', '#0f172a', '#312e81', '#67e8f9'),

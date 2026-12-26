@@ -1,7 +1,7 @@
 {
-  "name": "Music Worm — Your music. Your atmosphere.",
-  "short_name": "Music Worm",
-  "id": "com.musicworm.player",
+  "name": "opplayer — Your music. Your atmosphere.",
+  "short_name": "opplayer",
+  "id": "com.opplayer.app",
   "description": "Your music. Your atmosphere. Cross-platform streaming & local player.",
   "start_url": "/",
   "display": "standalone",

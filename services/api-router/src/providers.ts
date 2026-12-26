@@ -234,7 +234,7 @@ export async function fetchLyrics(
     });
     if (duration && duration > 0) params.set('duration', String(Math.round(duration)));
     const res = await safeFetch(`https://lrclib.net/api/get?${params.toString()}`, {
-      headers: { 'User-Agent': 'MusicWorm/1.1.0 (https://musicworm.app)' },
+      headers: { 'User-Agent': 'opplayer/1.2.0 (https://opplayer.vercel.app)' },
     });
     if (res.ok) {
       const data = (await res.json()) as {
@@ -350,7 +350,7 @@ export function searchFallbackCatalog(query: string): Track[] {
 }
 
 export async function lookupMusicBrainz(title: string, artist: string) {
-  const ua = env.MUSICBRAINZ_USER_AGENT || 'MusicWorm/1.1.0 (contact@musicworm.app)';
+  const ua = env.MUSICBRAINZ_USER_AGENT || 'opplayer/1.2.0 (contact@opplayer.app)';
   const query = encodeURIComponent(`recording:"${title}" AND artist:"${artist}"`);
   const res = await safeFetch(
     `https://musicbrainz.org/ws/2/recording/?query=${query}&fmt=json&limit=3`,

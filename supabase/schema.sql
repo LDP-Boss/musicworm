@@ -1,4 +1,4 @@
--- Music Worm (com.musicworm.player) — Supabase Schema
+-- opplayer (com.opplayer.app) — Supabase Schema
 -- Run in your Supabase SQL Editor. Enables RLS + Realtime Broadcast/Presence.
 
 create extension if not exists "pgcrypto";
@@ -65,7 +65,7 @@ create table if not exists public.connected_accounts (
 create table if not exists public.rooms (
   code text primary key,
   host_id uuid references auth.users(id) on delete set null,
-  name text not null default 'Music Worm Session',
+  name text not null default 'opplayer Session',
   current_track jsonb,
   is_playing boolean default false,
   position_sec double precision default 0,

@@ -38,7 +38,7 @@ export const DEMO_TRACKS: Track[] = [
     id: 'demo-cloud-sanctuary',
     source: 'demo',
     title: 'Cloud Sanctuary',
-    artist: 'Music Worm Collective',
+    artist: 'opplayer Collective',
     album: 'Atmospheres Vol. I',
     duration: 214,
     artworkUrl: makeArt('Cloud Sanctuary', '#0b1024', '#312e81', '#67e8f9'),

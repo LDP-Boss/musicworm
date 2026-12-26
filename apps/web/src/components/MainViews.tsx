@@ -456,7 +456,7 @@ export function LibraryView({
           </button>
           {localTracks.length === 0 ? (
             <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              Scan audio files from your device to merge them with Music Worm&apos;s equalizer &amp; beat-sync engine.
+              Scan audio files from your device to merge them with opplayer&apos;s equalizer &amp; beat-sync engine.
             </p>
           ) : (
             localTracks.map((t) => (

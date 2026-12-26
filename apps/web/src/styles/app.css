@@ -262,13 +262,105 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
+  min-height: 16px;
+}
+
+.mw-topbar:has(.header-actions:empty) .header-actions {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .mw-topbar:not(:has(.pill-btn, .icon-btn)) {
+    display: none;
+  }
+}
+
+.mw-main-col.is-fullscreen {
+  padding-bottom: 32px;
+}
+
+.mw-mini-player.interactive {
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.mw-mini-player.interactive:hover {
+  border-color: color-mix(in srgb, var(--bg-accent) 55%, var(--border-color));
+}
+
+.np-centered-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  width: 100%;
+  padding: 6px 0;
+}
+
+/* Single-line synced caption (when CC toggle is OFF) */
+.single-line-caption {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--bg-accent) 28%, var(--border-color));
+  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+  backdrop-filter: blur(16px);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-align: center;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.single-line-caption:hover {
+  border-color: var(--bg-accent);
+  background: color-mix(in srgb, var(--bg-accent) 12%, var(--bg-surface));
+}
+.single-line-caption span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.single-line-caption .caption-icon {
+  color: var(--bg-accent);
+  flex-shrink: 0;
+}
+
+/* Integrated Fullscreen Player Queue Panel */
+.np-queue-panel {
+  margin-top: 10px;
   border-radius: var(--radius-card);
   background: var(--bg-surface);
   border: var(--border-width) var(--border-style) var(--border-color);
   backdrop-filter: blur(var(--backdrop-blur));
   -webkit-backdrop-filter: blur(var(--backdrop-blur));
-  box-shadow: var(--shadow-button);
+  box-shadow: var(--shadow-card);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.np-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.np-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .mobile-brand {
@@ -1605,16 +1697,19 @@ button {
     display: flex;
   }
   .mw-main-col {
-    padding: 12px 14px 168px;
+    padding: 12px 14px 164px;
+  }
+  .mw-main-col.is-fullscreen {
+    padding: 12px 14px 92px;
   }
   .mw-mini-player {
-    left: 10px;
-    right: 10px;
-    bottom: 76px;
+    left: 12px;
+    right: 12px;
+    bottom: 72px;
     border-radius: var(--radius-card);
     border: var(--border-width) var(--border-style) var(--border-color);
     grid-template-columns: 1fr auto;
-    padding: 9px 12px;
+    padding: 8px 12px;
     gap: 10px;
   }
   .mini-right {
@@ -1625,13 +1720,14 @@ button {
   }
   .mw-bottom-dock {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
     position: fixed;
-    left: 10px;
-    right: 10px;
-    bottom: 10px;
+    left: 16px;
+    right: 16px;
+    bottom: max(10px, env(safe-area-inset-bottom, 0px));
     z-index: 50;
-    padding: 6px;
+    padding: 5px 8px;
     border-radius: var(--radius-pill);
     background: var(--nav-bg);
     border: var(--border-width) var(--border-style) var(--border-color);
@@ -1644,15 +1740,16 @@ button {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    height: 50px;
+    gap: 3px;
+    height: 48px;
     border: none;
     border-radius: var(--radius-pill);
     background: transparent;
     color: var(--text-muted);
-    font-size: 0.58rem;
+    font-size: 0.65rem;
     font-weight: 600;
-    padding: 0;
+    padding: 0 4px;
+    transition: color 0.14s ease, background 0.14s ease;
   }
   .dock-nav-btn.active {
     color: var(--bg-accent);

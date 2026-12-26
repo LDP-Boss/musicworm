@@ -6,15 +6,19 @@ import {
   Disc,
   Download,
   Link2,
+  Moon,
   Palette,
   Pause,
   Play,
   RotateCcw,
+  Send,
   Sliders,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
   User,
+  Users,
   Vibrate,
   X,
 } from 'lucide-react';
@@ -23,10 +27,14 @@ import type {
   AudioQuality,
   BackgroundStyle,
   ConnectedService,
+  CrossfadeSettings,
   DownloadItem,
   EqualizerSettings,
   ParticlePreset,
   PlayerStyle,
+  RoomChatMessage,
+  RoomParticipant,
+  Track,
   VibrationIntensity,
 } from '@have-n/shared';
 import { THEMES } from '../data/themes';
@@ -41,7 +49,7 @@ import {
 } from '../lib/storage';
 import { type AuthSession, SUPABASE_CONFIGURED } from '../lib/supabase';
 
-export type SettingsTab = 'appearance' | 'equalizer' | 'apis' | 'storage' | 'account';
+export type SettingsTab = 'appearance' | 'audio' | 'room' | 'apis' | 'storage' | 'account';
 
 interface Props {
   open: boolean;
@@ -50,19 +58,35 @@ interface Props {
 
   appearance: AppearanceSettings;
   equalizer: EqualizerSettings;
+  crossfade: CrossfadeSettings;
   defaultAppearance: AppearanceSettings;
   defaultEqualizer: EqualizerSettings;
+  defaultCrossfade: CrossfadeSettings;
   onApplySettings: (next: {
     appearance: AppearanceSettings;
     equalizer: EqualizerSettings;
+    crossfade: CrossfadeSettings;
   }) => void;
   onPreviewAppearance: (next: AppearanceSettings) => void;
   onLiveEqualizerChange: (next: EqualizerSettings) => void;
+  onLiveCrossfadeChange: (next: CrossfadeSettings) => void;
   onWallpaperUploaded: (url: string | null, patch: Partial<AppearanceSettings['wallpaper']>) => void;
 
+  currentTrack: Track | null;
   downloads: DownloadItem[];
   services: ConnectedService[];
   session: AuthSession;
+
+  // Room (Listen Together) inside Settings catalogue
+  roomCode: string | null;
+  participants: RoomParticipant[];
+  chatMessages: RoomChatMessage[];
+  onCreateRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onLeaveRoom: () => void;
+  onSendChat: (text: string) => void;
+  onRequestQueueTrack: (t: Track) => void;
+  onPlayTrack: (t: Track, startRadio?: boolean) => void;
 
   onToggleDownloadPause: (id: string) => void;
   onRemoveDownload: (id: string) => void;
@@ -72,15 +96,16 @@ interface Props {
 }
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-  { id: 'appearance', label: 'Appearance Studio', icon: <Palette size={14} /> },
-  { id: 'equalizer', label: 'Equalizer', icon: <Sliders size={14} /> },
-  { id: 'apis', label: 'Connected APIs', icon: <Link2 size={14} /> },
-  { id: 'storage', label: 'Downloads & Storage', icon: <Download size={14} /> },
-  { id: 'account', label: 'Account', icon: <User size={14} /> },
+  { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> },
+  { id: 'audio', label: 'Audio & Crossfade', icon: <Sliders size={14} /> },
+  { id: 'room', label: 'Room', icon: <Users size={14} /> },
+  { id: 'apis', label: 'APIs', icon: <Link2 size={14} /> },
+  { id: 'storage', label: 'Downloads', icon: <Download size={14} /> },
+  { id: 'account', label: 'Sign In', icon: <User size={14} /> },
 ];
 
 const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
-  { id: 'classic-glow', name: 'Classic Glow', desc: 'Centered glowing art + neon progress line + lyrics' },
+  { id: 'classic-glow', name: 'Classic Glow', desc: 'Centered glowing art + neon progress line' },
   { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Rotating circular vinyl disc with tonearm' },
   { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
   { id: 'minimal-card', name: 'Minimal Card', desc: 'Horizontal glass card with live waveform' },
@@ -92,6 +117,7 @@ export function SettingsDrawer(props: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draftAppearance, setDraftAppearance] = useState(props.appearance);
   const [draftEq, setDraftEq] = useState(props.equalizer);
+  const [draftCrossfade, setDraftCrossfade] = useState(props.crossfade);
 
   const [themeQuery, setThemeQuery] = useState('');
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,11 +131,15 @@ export function SettingsDrawer(props: Props) {
   const [wifiOnly, setWifiOnly] = useState(true);
   const [storageStats, setStorageStats] = useState({ usedBytes: 0, quotaBytes: 0 });
 
+  const [joinCode, setJoinCode] = useState('');
+  const [chatInput, setChatInput] = useState('');
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setDraftAppearance(props.appearance);
       setDraftEq(props.equalizer);
+      setDraftCrossfade(props.crossfade);
       void estimateStorageUsage().then(setStorageStats);
     }
   }, [open, initialTab]);
@@ -172,36 +202,38 @@ export function SettingsDrawer(props: Props) {
     props.onApplySettings({
       appearance: draftAppearance,
       equalizer: draftEq,
+      crossfade: draftCrossfade,
     });
     onClose();
   };
 
   const handleCancel = () => {
-    // Revert live preview back to committed values
     props.onPreviewAppearance(props.appearance);
     props.onLiveEqualizerChange(props.equalizer);
+    props.onLiveCrossfadeChange(props.crossfade);
     onClose();
   };
 
   const handleReset = () => {
     setDraftAppearance(props.defaultAppearance);
     setDraftEq(props.defaultEqualizer);
+    setDraftCrossfade(props.defaultCrossfade);
     props.onPreviewAppearance(props.defaultAppearance);
     props.onLiveEqualizerChange(props.defaultEqualizer);
+    props.onLiveCrossfadeChange(props.defaultCrossfade);
   };
 
   const activeThemeName =
     THEMES.find((t) => t.id === draftAppearance.themeId)?.name ?? draftAppearance.themeId;
 
   return createPortal(
-    <div className="drawer-backdrop" onClick={handleCancel} role="dialog" aria-modal="true" aria-label="Music Worm Settings">
+    <div className="drawer-backdrop" onClick={handleCancel} role="dialog" aria-modal="true" aria-label="opplayer Settings">
       <div className="settings-drawer" onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
         <div className="drawer-header">
           <div>
-            <h2>Music Worm Settings</h2>
+            <h2>opplayer Settings</h2>
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-              {activeThemeName} · {draftAppearance.colorMode.toUpperCase()} · com.musicworm.player
+              {activeThemeName} · {draftAppearance.colorMode.toUpperCase()} · com.opplayer.app
             </span>
           </div>
           <button type="button" className="icon-btn" onClick={handleCancel} aria-label="Close Settings">
@@ -209,8 +241,7 @@ export function SettingsDrawer(props: Props) {
           </button>
         </div>
 
-        {/* ONLY 5 Preferences Tabs */}
-        <nav className="drawer-tabs" aria-label="Settings Sections">
+        <nav className="drawer-tabs" aria-label="Settings Catalogue">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -228,7 +259,29 @@ export function SettingsDrawer(props: Props) {
           {/* 1. APPEARANCE STUDIO */}
           {tab === 'appearance' && (
             <>
-              {/* Player Style Selector (5 styles) */}
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>Color Mode</span>
+                  <span className="badge">{draftAppearance.colorMode}</span>
+                </h3>
+                <div className="chip-grid">
+                  <button
+                    type="button"
+                    className={`pill-btn ${draftAppearance.colorMode === 'dark' ? 'accent' : ''}`}
+                    onClick={() => updateAppearanceLive((p) => ({ ...p, colorMode: 'dark' }))}
+                  >
+                    <Moon size={14} /> Dark Mode
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-btn ${draftAppearance.colorMode === 'light' ? 'accent' : ''}`}
+                    onClick={() => updateAppearanceLive((p) => ({ ...p, colorMode: 'light' }))}
+                  >
+                    <Sun size={14} /> Light Mode
+                  </button>
+                </div>
+              </div>
+
               <div className="panel-card">
                 <h3 className="panel-card-title">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -254,7 +307,6 @@ export function SettingsDrawer(props: Props) {
                 </div>
               </div>
 
-              {/* 30 Full-Page UI Themes */}
               <div className="panel-card">
                 <h3 className="panel-card-title">
                   <span>30 Full-Page UI Themes</span>
@@ -276,7 +328,7 @@ export function SettingsDrawer(props: Props) {
                         updateAppearanceLive((p) => ({
                           ...p,
                           themeId: t.id,
-                          albumArtSync: false, // reveal the theme's true accent palette immediately
+                          albumArtSync: false,
                         }))
                       }
                     >
@@ -300,9 +352,8 @@ export function SettingsDrawer(props: Props) {
                 </div>
               </div>
 
-              {/* Synced Background & Mode */}
               <div className="panel-card">
-                <h3 className="panel-card-title">Background &amp; Color Mode</h3>
+                <h3 className="panel-card-title">Background &amp; Lyrics</h3>
                 <div className="chip-grid">
                   {(['solid', 'liquid', 'mesh', 'dot-grid', 'noise-grain'] as BackgroundStyle[]).map((mode) => (
                     <button
@@ -326,21 +377,6 @@ export function SettingsDrawer(props: Props) {
                   />
                 </label>
                 <div className="field-row">
-                  <span>Color Mode</span>
-                  <div className="chip-grid">
-                    {(['dark', 'light'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={`chip ${draftAppearance.colorMode === m ? 'active' : ''}`}
-                        onClick={() => updateAppearanceLive((p) => ({ ...p, colorMode: m }))}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="field-row">
                   <span>Lyrics Scale ({Math.round(draftAppearance.lyricScale * 100)}%)</span>
                   <input
                     type="range"
@@ -356,7 +392,6 @@ export function SettingsDrawer(props: Props) {
                 </div>
               </div>
 
-              {/* Wallpaper & Beat-Sync */}
               <div className="panel-card">
                 <h3 className="panel-card-title">
                   <span>Custom Wallpaper + Beat-Sync</span>
@@ -430,7 +465,6 @@ export function SettingsDrawer(props: Props) {
                 </div>
               </div>
 
-              {/* Particles & Haptics */}
               <div className="panel-card">
                 <h3 className="panel-card-title">
                   <span>Atmosphere &amp; Haptics</span>
@@ -457,7 +491,7 @@ export function SettingsDrawer(props: Props) {
                 </div>
                 <div className="field-row">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Vibrate size={15} /> Vibration Sync (bass &gt; 0.72)
+                    <Vibrate size={15} /> Vibration Sync
                   </span>
                   <div className="chip-grid">
                     {(['off', 'light', 'bass-only'] as VibrationIntensity[]).map((lvl) => (
@@ -476,82 +510,240 @@ export function SettingsDrawer(props: Props) {
             </>
           )}
 
-          {/* 2. EQUALIZER (Live 5-Band Web Audio API BiquadFilterNode) */}
-          {tab === 'equalizer' && (
-            <div className="panel-card">
-              <h3 className="panel-card-title">
-                <span>5-Band Parametric Equalizer</span>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.74rem' }}>
+          {/* 2. AUDIO, CROSSFADE & 5-BAND EQUALIZER */}
+          {tab === 'audio' && (
+            <>
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>Crossfade</span>
+                  <span className={`badge ${draftCrossfade.enabled ? 'ok' : 'muted'}`}>
+                    {draftCrossfade.enabled ? `${draftCrossfade.durationSec}s` : 'Off'}
+                  </span>
+                </h3>
+                <label className="field-row">
+                  <span>Smooth transition between tracks</span>
                   <input
                     type="checkbox"
-                    checked={draftEq.enabled}
+                    checked={draftCrossfade.enabled}
                     onChange={(e) => {
-                      const next = { ...draftEq, enabled: e.target.checked };
-                      setDraftEq(next);
-                      audioEngine.resumeOnUserGesture();
-                      props.onLiveEqualizerChange(next);
+                      const next = { ...draftCrossfade, enabled: e.target.checked };
+                      setDraftCrossfade(next);
+                      props.onLiveCrossfadeChange(next);
                     }}
                   />
-                  Active
                 </label>
+                <div className="field-row">
+                  <span>Duration ({draftCrossfade.durationSec}s)</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    value={draftCrossfade.durationSec}
+                    disabled={!draftCrossfade.enabled}
+                    onChange={(e) => {
+                      const dur = Number(e.target.value);
+                      const next = { ...draftCrossfade, durationSec: dur };
+                      setDraftCrossfade(next);
+                      props.onLiveCrossfadeChange(next);
+                    }}
+                    style={{ width: 170, accentColor: 'var(--bg-accent)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>5-Band Parametric Equalizer</span>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.74rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={draftEq.enabled}
+                      onChange={(e) => {
+                        const next = { ...draftEq, enabled: e.target.checked };
+                        setDraftEq(next);
+                        audioEngine.resumeOnUserGesture();
+                        props.onLiveEqualizerChange(next);
+                      }}
+                    />
+                    Active
+                  </label>
+                </h3>
+                <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  AudioContext: <strong>{audioEngine.getContextState()}</strong>
+                </p>
+
+                <div className="chip-grid">
+                  {Object.keys(EQ_PRESETS).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`chip ${draftEq.preset === preset ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = { enabled: true, preset, bands: [...EQ_PRESETS[preset]] };
+                        setDraftEq(next);
+                        audioEngine.resumeOnUserGesture();
+                        props.onLiveEqualizerChange(next);
+                      }}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="eq-grid-5">
+                  {EQ_BAND_LABELS.map((label, idx) => {
+                    const val = draftEq.bands[idx] ?? 0;
+                    return (
+                      <div key={label} className="eq-col">
+                        <span className="eq-db">{val > 0 ? `+${val}` : val}dB</span>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={0.5}
+                          value={val}
+                          aria-label={`${label} band gain`}
+                          onChange={(e) => {
+                            const db = Number(e.target.value);
+                            const bands = [...draftEq.bands];
+                            bands[idx] = db;
+                            const next = { ...draftEq, enabled: true, preset: 'Custom', bands };
+                            setDraftEq(next);
+                            audioEngine.resumeOnUserGesture();
+                            audioEngine.setBandGain(idx, db);
+                            props.onLiveEqualizerChange(next);
+                          }}
+                        />
+                        <span className="eq-freq">{label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 3. ROOM (LISTEN TOGETHER) */}
+          {tab === 'room' && (
+            <div className="panel-card">
+              <h3 className="panel-card-title">
+                <span>Listen Together Room</span>
+                {props.roomCode && <span className="badge ok">room:{props.roomCode}</span>}
               </h3>
-              <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                Real-time Web Audio pipeline: <code>MediaElementSource</code> &rarr; 5&times;{' '}
-                <code>BiquadFilterNode</code> &rarr; <code>AnalyserNode</code> &rarr;{' '}
-                <code>destination</code>. AudioContext: <strong>{audioEngine.getContextState()}</strong>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Create or join a shared room for drift-compensated Play/Pause/Seek/Skip sync, live chat, and song-queue requests.
               </p>
 
-              <div className="chip-grid">
-                {Object.keys(EQ_PRESETS).map((preset) => (
+              {!props.roomCode ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="field-input"
+                      placeholder="Enter 6-char room code"
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    />
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => joinCode.trim() && props.onJoinRoom(joinCode.trim())}
+                    >
+                      Join
+                    </button>
+                  </div>
                   <button
-                    key={preset}
                     type="button"
-                    className={`chip ${draftEq.preset === preset ? 'active' : ''}`}
-                    onClick={() => {
-                      const next = { enabled: true, preset, bands: [...EQ_PRESETS[preset]] };
-                      setDraftEq(next);
-                      audioEngine.resumeOnUserGesture();
-                      props.onLiveEqualizerChange(next);
-                    }}
+                    className="pill-btn accent"
+                    style={{ alignSelf: 'flex-start' }}
+                    onClick={props.onCreateRoom}
                   >
-                    {preset}
+                    <Users size={15} /> Create Room
                   </button>
-                ))}
-              </div>
-
-              <div className="eq-grid-5">
-                {EQ_BAND_LABELS.map((label, idx) => {
-                  const val = draftEq.bands[idx] ?? 0;
-                  return (
-                    <div key={label} className="eq-col">
-                      <span className="eq-db">{val > 0 ? `+${val}` : val}dB</span>
-                      <input
-                        type="range"
-                        min={-12}
-                        max={12}
-                        step={0.5}
-                        value={val}
-                        aria-label={`${label} band gain`}
-                        onChange={(e) => {
-                          const db = Number(e.target.value);
-                          const bands = [...draftEq.bands];
-                          bands[idx] = db;
-                          const next = { ...draftEq, enabled: true, preset: 'Custom', bands };
-                          setDraftEq(next);
-                          audioEngine.resumeOnUserGesture();
-                          audioEngine.setBandGain(idx, db);
-                          props.onLiveEqualizerChange(next);
-                        }}
-                      />
-                      <span className="eq-freq">{label}</span>
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
+                      {props.participants.map((p) => (
+                        <span
+                          key={p.id}
+                          title={p.name}
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: '50%',
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: p.avatarColor,
+                            color: '#061018',
+                            fontWeight: 800,
+                            fontSize: '0.72rem',
+                          }}
+                        >
+                          {p.name.slice(0, 2).toUpperCase()}
+                        </span>
+                      ))}
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        {props.participants.length} online
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {props.currentTrack && (
+                        <button type="button" className="chip" onClick={() => props.onRequestQueueTrack(props.currentTrack!)}>
+                          Share Track
+                        </button>
+                      )}
+                      <button type="button" className="pill-btn" onClick={props.onLeaveRoom}>
+                        Leave
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="chat-log">
+                    {props.chatMessages.map((m) => (
+                      <div key={m.id} className="chat-msg">
+                        <strong style={{ color: m.avatarColor }}>{m.senderName}: </strong>
+                        <span>{m.text}</span>
+                        {m.type === 'queue-request' && m.track && (
+                          <button
+                            type="button"
+                            className="chip"
+                            style={{ marginLeft: 8, padding: '2px 8px' }}
+                            onClick={() => props.onPlayTrack(m.track!, true)}
+                          >
+                            Play {m.track.title}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!chatInput.trim()) return;
+                      props.onSendChat(chatInput.trim());
+                      setChatInput('');
+                    }}
+                    style={{ display: 'flex', gap: 8 }}
+                  >
+                    <input
+                      className="field-input"
+                      placeholder="Message room..."
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                    />
+                    <button type="submit" className="pill-btn accent">
+                      <Send size={14} />
+                    </button>
+                  </form>
+                </>
+              )}
             </div>
           )}
 
-          {/* 3. CONNECTED APIS */}
+          {/* 4. CONNECTED APIS */}
           {tab === 'apis' && (
             <div className="panel-card">
               <h3 className="panel-card-title">
@@ -566,7 +758,7 @@ export function SettingsDrawer(props: Props) {
                         `API Router online (${Object.keys((h.providers as object) || {}).length} providers)`,
                       );
                     } catch {
-                      setApiHealthMsg('API Router offline — run `npm.cmd run dev:api` for live aggregation.');
+                      setApiHealthMsg('API Router offline — check VITE_API_BASE_URL or run dev:api.');
                     }
                   }}
                 >
@@ -607,12 +799,12 @@ export function SettingsDrawer(props: Props) {
                 onClick={props.onTriggerErrorTest}
                 style={{ alignSelf: 'flex-start' }}
               >
-                Test Dual-Layer Error Popup
+                Test Error Popup
               </button>
             </div>
           )}
 
-          {/* 4. DOWNLOADS & STORAGE */}
+          {/* 5. DOWNLOADS & STORAGE */}
           {tab === 'storage' && (
             <>
               <div className="panel-card">
@@ -679,13 +871,13 @@ export function SettingsDrawer(props: Props) {
             </>
           )}
 
-          {/* 5. ACCOUNT */}
+          {/* 6. SIGN IN / ACCOUNT */}
           {tab === 'account' && (
             <div className="panel-card">
               <h3 className="panel-card-title">
-                <span>Music Worm Account (Supabase Auth)</span>
+                <span>Sign In &amp; Account Status</span>
                 <span className={`badge ${SUPABASE_CONFIGURED ? 'ok' : 'warn'}`}>
-                  {SUPABASE_CONFIGURED ? 'Supabase Live' : 'Guest / Demo Mode'}
+                  {SUPABASE_CONFIGURED ? 'Supabase Live' : 'Guest / Demo'}
                 </span>
               </h3>
               <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
@@ -710,7 +902,7 @@ export function SettingsDrawer(props: Props) {
                     type="button"
                     className="pill-btn accent"
                     onClick={() => {
-                      props.onSignInDemo('otp', authEmail || 'user@musicworm.app');
+                      props.onSignInDemo('otp', authEmail || 'user@opplayer.app');
                       setOtpSent(false);
                     }}
                   >
@@ -724,10 +916,10 @@ export function SettingsDrawer(props: Props) {
                   className="pill-btn accent"
                   onClick={() => props.onSignInDemo('google', authEmail || 'listener@gmail.com')}
                 >
-                  Google OAuth (youtube.readonly)
+                  Google OAuth
                 </button>
                 <button type="button" className="pill-btn" onClick={() => setOtpSent(true)}>
-                  Send 6-Digit OTP (Brevo SMTP)
+                  Send 6-Digit OTP
                 </button>
                 <button type="button" className="pill-btn" onClick={() => props.onSignInDemo('guest')}>
                   Continue as Guest
@@ -737,7 +929,6 @@ export function SettingsDrawer(props: Props) {
           )}
         </div>
 
-        {/* Sticky Reset / Cancel / Apply Footer */}
         <div className="drawer-footer">
           <button type="button" className="pill-btn" onClick={handleReset}>
             <RotateCcw size={14} /> Reset

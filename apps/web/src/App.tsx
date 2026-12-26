@@ -5,16 +5,13 @@ import {
   Disc3,
   Heart,
   Library,
-  ListMusic,
   ListPlus,
-  Moon,
   Pause,
   Play,
   Search,
   Settings,
   SkipBack,
   SkipForward,
-  Sun,
   Users,
   Volume2,
 } from 'lucide-react';
@@ -24,6 +21,7 @@ import type {
   AppErrorRecord,
   AudioQuality,
   ConnectedService,
+  CrossfadeSettings,
   DownloadItem,
   EqualizerSettings,
   LyricsResponse,
@@ -38,8 +36,6 @@ import { DebugDrawer, ErrorModal, NotFoundGlass } from './components/DebugAndErr
 import {
   DiscoverView,
   LibraryView,
-  QueueView,
-  RoomsView,
   SearchView,
 } from './components/MainViews';
 import { NeonProgressLine } from './components/NeonProgressLine';
@@ -95,6 +91,11 @@ const DEFAULT_EQUALIZER: EqualizerSettings = {
   bands: [...EQ_PRESETS.Flat],
 };
 
+const DEFAULT_CROSSFADE: CrossfadeSettings = {
+  enabled: false,
+  durationSec: 4,
+};
+
 const INITIAL_SERVICES: ConnectedService[] = [
   {
     id: 'jiosaavn',
@@ -133,14 +134,25 @@ const INITIAL_SERVICES: ConnectedService[] = [
   },
 ];
 
-const NAV_ITEMS: Array<{ id: NavView; label: string; shortLabel: string; icon: React.ReactNode }> = [
-  { id: 'discover', label: 'Discover', shortLabel: 'Home', icon: <Compass size={19} /> },
-  { id: 'search', label: 'Search', shortLabel: 'Search', icon: <Search size={19} /> },
-  { id: 'library', label: 'Library', shortLabel: 'Library', icon: <Library size={19} /> },
-  { id: 'queue', label: 'Queue', shortLabel: 'Queue', icon: <ListMusic size={19} /> },
-  { id: 'now-playing', label: 'Now Playing', shortLabel: 'Player', icon: <Disc3 size={19} /> },
-  { id: 'rooms', label: 'Listen Together', shortLabel: 'Rooms', icon: <Users size={19} /> },
+// Clean essential navigation (Queue lives in Fullscreen Player; Room & Sign In live in Settings)
+const DESKTOP_NAV: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
+  { id: 'discover', label: 'Discover', icon: <Compass size={19} /> },
+  { id: 'search', label: 'Search', icon: <Search size={19} /> },
+  { id: 'library', label: 'Library', icon: <Library size={19} /> },
+  { id: 'now-playing', label: 'Now Playing', icon: <Disc3 size={19} /> },
 ];
+
+const MOBILE_NAV: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
+  { id: 'discover', label: 'Home', icon: <Compass size={19} /> },
+  { id: 'search', label: 'Search', icon: <Search size={19} /> },
+  { id: 'library', label: 'Library', icon: <Library size={19} /> },
+];
+
+function readWithFallback<T>(key: string, legacyKey: string, fallback: T): T {
+  const raw = localStorage.getItem(key);
+  if (raw) return readJson(key, fallback);
+  return readJson(legacyKey, fallback);
+}
 
 export default function App() {
   const isNotFound =
@@ -148,26 +160,31 @@ export default function App() {
     window.location.pathname !== '/' &&
     !window.location.pathname.startsWith('/index.html');
 
-  const [activeView, setActiveView] = useState<NavView>('now-playing');
+  const [activeView, setActiveView] = useState<NavView>('discover');
 
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => ({
     ...DEFAULT_APPEARANCE,
-    ...readJson<Partial<AppearanceSettings>>('musicworm:appearance', {}),
+    ...readWithFallback<Partial<AppearanceSettings>>('opplayer:appearance', 'musicworm:appearance', {}),
   }));
   const [equalizer, setEqualizer] = useState<EqualizerSettings>(() => {
-    const saved = readJson<Partial<EqualizerSettings>>('musicworm:equalizer', {});
+    const saved = readWithFallback<Partial<EqualizerSettings>>('opplayer:equalizer', 'musicworm:equalizer', {});
     const bands =
       Array.isArray(saved.bands) && saved.bands.length === 5 ? saved.bands : [...EQ_PRESETS.Flat];
     return { enabled: saved.enabled ?? true, preset: saved.preset ?? 'Flat', bands };
   });
-  const [autoplayRadio, setAutoplayRadio] = useState<boolean>(() =>
-    readJson('musicworm:autoplay', true),
+  const [crossfade, setCrossfade] = useState<CrossfadeSettings>(() =>
+    readJson<CrossfadeSettings>('opplayer:crossfade', DEFAULT_CROSSFADE),
   );
-  const [favorites, setFavorites] = useState<Track[]>(() => readJson('musicworm:favorites', []));
+  const [autoplayRadio, setAutoplayRadio] = useState<boolean>(() =>
+    readWithFallback('opplayer:autoplay', 'musicworm:autoplay', true),
+  );
+  const [favorites, setFavorites] = useState<Track[]>(() =>
+    readWithFallback('opplayer:favorites', 'musicworm:favorites', []),
+  );
   const [playlists, setPlaylists] = useState<Playlist[]>(() =>
-    readJson('musicworm:playlists', [
+    readWithFallback('opplayer:playlists', 'musicworm:playlists', [
       {
-        id: 'pl-midnight-worm',
+        id: 'pl-midnight-op',
         name: 'Midnight Sanctuary',
         trackIds: [DEMO_TRACKS[0].id, DEMO_TRACKS[1].id, DEMO_TRACKS[2].id],
         createdAt: new Date().toISOString(),
@@ -179,7 +196,7 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [services, setServices] = useState<ConnectedService[]>(INITIAL_SERVICES);
   const [session, setSession] = useState<AuthSession>(() =>
-    readJson('musicworm:session', createGuestSession()),
+    readWithFallback('opplayer:session', 'musicworm:session', createGuestSession()),
   );
 
   // Player state
@@ -212,15 +229,15 @@ export default function App() {
   );
   const [debugEntries, setDebugEntries] = useState<ApiDebugEntry[]>([]);
 
-  // Listen Together Room state
+  // Room (Listen Together) state — managed inside Settings catalogue
   const roomClientRef = useRef(new ListenTogetherClient());
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
 
   const currentTrack = queue[queueIndex] ?? DEMO_TRACKS[0];
+  const isFullscreenPlayer = activeView === 'now-playing';
 
-  // Apply theme, mode, and optional Album Art Sync to document.documentElement
   const applyAppearanceToDom = useCallback(
     (appCfg: AppearanceSettings, track: Track | null) => {
       document.documentElement.setAttribute('data-theme', appCfg.themeId);
@@ -232,18 +249,23 @@ export default function App() {
 
   useEffect(() => {
     applyAppearanceToDom(appearance, currentTrack);
-    writeJson('musicworm:appearance', appearance);
+    writeJson('opplayer:appearance', appearance);
   }, [appearance, currentTrack, applyAppearanceToDom]);
 
   useEffect(() => {
     audioEngine.applyEqualizer(equalizer);
-    writeJson('musicworm:equalizer', equalizer);
+    writeJson('opplayer:equalizer', equalizer);
   }, [equalizer]);
 
-  useEffect(() => writeJson('musicworm:autoplay', autoplayRadio), [autoplayRadio]);
-  useEffect(() => writeJson('musicworm:favorites', favorites), [favorites]);
-  useEffect(() => writeJson('musicworm:playlists', playlists), [playlists]);
-  useEffect(() => writeJson('musicworm:session', session), [session]);
+  useEffect(() => {
+    audioEngine.setCrossfade(crossfade);
+    writeJson('opplayer:crossfade', crossfade);
+  }, [crossfade]);
+
+  useEffect(() => writeJson('opplayer:autoplay', autoplayRadio), [autoplayRadio]);
+  useEffect(() => writeJson('opplayer:favorites', favorites), [favorites]);
+  useEffect(() => writeJson('opplayer:playlists', playlists), [playlists]);
+  useEffect(() => writeJson('opplayer:session', session), [session]);
 
   useEffect(() => {
     if (appearance.wallpaper.id) {
@@ -354,7 +376,6 @@ export default function App() {
 
   const togglePlay = useCallback(() => {
     if (!currentTrack) return;
-    // Always resume AudioContext directly inside the user click gesture!
     audioEngine.resumeOnUserGesture();
     if (isPlaying) {
       audioEngine.pause();
@@ -391,7 +412,6 @@ export default function App() {
     });
   }, [repeat, handleNext]);
 
-  // 60fps analyser loop
   useEffect(() => {
     let raf = 0;
     let lastTimeUpdate = 0;
@@ -418,7 +438,6 @@ export default function App() {
     return () => cancelAnimationFrame(raf);
   }, [appearance.vibration, currentTrack, repeat, handleNext]);
 
-  // Simulate offline download progress
   useEffect(() => {
     if (!downloads.some((d) => d.status === 'downloading')) return;
     const timer = window.setInterval(() => {
@@ -476,7 +495,7 @@ export default function App() {
         id: `sys-${Date.now()}`,
         roomCode: normalized,
         senderId: 'system',
-        senderName: 'Music Worm',
+        senderName: 'opplayer',
         avatarColor: '#22d3ee',
         text: `Joined room:${normalized}. Open another tab with the same code to test live drift-compensated sync!`,
         type: 'system',
@@ -529,18 +548,18 @@ export default function App() {
       <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
 
       <div className="mw-shell">
-        {/* DESKTOP LEFT SIDEBAR NAVIGATION RAIL (lg+) */}
+        {/* DESKTOP LEFT SIDEBAR RAIL */}
         <aside className="mw-sidebar" aria-label="Primary Navigation">
           <div className="brand-group">
-            <div className="brand-mark">MW</div>
+            <div className="brand-mark">OP</div>
             <div>
-              <div className="brand-title">Music Worm</div>
+              <div className="brand-title">opplayer</div>
               <div className="brand-tagline">Your music. Your atmosphere.</div>
             </div>
           </div>
 
           <nav className="sidebar-nav">
-            {NAV_ITEMS.map((item) => (
+            {DESKTOP_NAV.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -554,6 +573,19 @@ export default function App() {
           </nav>
 
           <div className="sidebar-footer">
+            {roomCode && (
+              <button
+                type="button"
+                className="nav-item"
+                onClick={() => {
+                  setSettingsTab('room');
+                  setSettingsOpen(true);
+                }}
+              >
+                <Users size={18} color="#34d399" />
+                <span>Room · {roomCode}</span>
+              </button>
+            )}
             <button
               type="button"
               className="nav-item"
@@ -569,64 +601,35 @@ export default function App() {
         </aside>
 
         {/* MAIN COLUMN */}
-        <div className="mw-main-col">
+        <div className={`mw-main-col ${isFullscreenPlayer ? 'is-fullscreen' : ''}`}>
+          {/* SIMPLIFIED TOP HEADER BAR — No Settings, No Dark Mode Toggle, No Sign In */}
           <header className="mw-topbar">
             <div className="mobile-brand">
               <div className="brand-mark" style={{ width: 32, height: 32, fontSize: '0.78rem' }}>
-                MW
+                OP
               </div>
-              <div className="brand-title">Music Worm</div>
+              <div className="brand-title">opplayer</div>
             </div>
 
             <div className="header-actions">
               {roomCode && (
-                <button type="button" className="pill-btn" onClick={() => setActiveView('rooms')}>
-                  <Users size={14} color="#34d399" /> {roomCode}
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ height: 32, padding: '0 10px', fontSize: '0.74rem' }}
+                  onClick={() => {
+                    setSettingsTab('room');
+                    setSettingsOpen(true);
+                  }}
+                >
+                  <Users size={13} color="#34d399" /> {roomCode}
                 </button>
               )}
-
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={() => {
-                  setSettingsTab('account');
-                  setSettingsOpen(true);
-                }}
-              >
-                {session.mode === 'guest' ? 'Sign In' : session.displayName.split(' ')[0]}
-              </button>
-
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() =>
-                  setAppearance((p) => ({
-                    ...p,
-                    colorMode: p.colorMode === 'dark' ? 'light' : 'dark',
-                  }))
-                }
-                title="Toggle Light / Dark Mode"
-                aria-label="Toggle Light/Dark Mode"
-              >
-                {appearance.colorMode === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-              </button>
-
               {debugOpen && (
-                <button type="button" className="icon-btn active" onClick={() => setDebugOpen(false)} title="Hide Debug">
-                  <Bug size={16} />
+                <button type="button" className="icon-btn active" style={{ width: 32, height: 32 }} onClick={() => setDebugOpen(false)} title="Hide Debug">
+                  <Bug size={15} />
                 </button>
               )}
-
-              <button
-                type="button"
-                className="pill-btn accent"
-                onClick={() => {
-                  setSettingsTab('appearance');
-                  setSettingsOpen(true);
-                }}
-              >
-                <Settings size={15} /> Settings
-              </button>
             </div>
           </header>
 
@@ -635,9 +638,7 @@ export default function App() {
               <DiscoverView
                 currentTrack={currentTrack}
                 favorites={favorites}
-                onPlayTrack={(t, radio) => {
-                  playTrackNow(t, radio);
-                }}
+                onPlayTrack={(t, radio) => playTrackNow(t, radio)}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
               />
@@ -646,9 +647,7 @@ export default function App() {
             {activeView === 'search' && (
               <SearchView
                 favorites={favorites}
-                onPlayTrack={(t, radio) => {
-                  playTrackNow(t, radio);
-                }}
+                onPlayTrack={(t, radio) => playTrackNow(t, radio)}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
               />
@@ -706,43 +705,12 @@ export default function App() {
               />
             )}
 
-            {activeView === 'queue' && (
-              <QueueView
-                queue={queue}
-                queueIndex={queueIndex}
-                autoplayRadio={autoplayRadio}
-                onToggleAutoplay={() => setAutoplayRadio((v) => !v)}
-                onJumpToIndex={(idx) => {
-                  const t = queue[idx];
-                  if (!t) return;
-                  audioEngine.resumeOnUserGesture();
-                  setQueueIndex(idx);
-                  audioEngine.loadTrack(t, true);
-                  setIsPlaying(true);
-                  setCurrentTime(0);
-                }}
-                onMoveItem={(from, to) => {
-                  if (to < 0 || to >= queue.length) return;
-                  setQueue((prev) => {
-                    const copy = [...prev];
-                    const [item] = copy.splice(from, 1);
-                    copy.splice(to, 0, item);
-                    return copy;
-                  });
-                  if (queueIndex === from) setQueueIndex(to);
-                }}
-                onRemoveItem={(idx) => {
-                  setQueue((prev) => prev.filter((_, i) => i !== idx));
-                  if (idx < queueIndex) setQueueIndex((q) => Math.max(0, q - 1));
-                }}
-                onRefillRadio={() => void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true)}
-              />
-            )}
-
             {activeView === 'now-playing' && (
               <NowPlayingView
                 styleMode={appearance.playerStyle}
                 track={currentTrack}
+                queue={queue}
+                queueIndex={queueIndex}
                 isPlaying={isPlaying}
                 currentTime={currentTime}
                 isFav={isFav}
@@ -763,6 +731,30 @@ export default function App() {
                 onToggleShuffle={() => setShuffle((v) => !v)}
                 onToggleRepeat={() => setRepeat((v) => !v)}
                 onToggleAutoplay={() => setAutoplayRadio((v) => !v)}
+                onJumpToIndex={(idx) => {
+                  const t = queue[idx];
+                  if (!t) return;
+                  audioEngine.resumeOnUserGesture();
+                  setQueueIndex(idx);
+                  audioEngine.loadTrack(t, true);
+                  setIsPlaying(true);
+                  setCurrentTime(0);
+                }}
+                onMoveQueueItem={(from, to) => {
+                  if (to < 0 || to >= queue.length) return;
+                  setQueue((prev) => {
+                    const copy = [...prev];
+                    const [item] = copy.splice(from, 1);
+                    copy.splice(to, 0, item);
+                    return copy;
+                  });
+                  if (queueIndex === from) setQueueIndex(to);
+                }}
+                onRemoveQueueItem={(idx) => {
+                  setQueue((prev) => prev.filter((_, i) => i !== idx));
+                  if (idx < queueIndex) setQueueIndex((q) => Math.max(0, q - 1));
+                }}
+                onRefillRadio={() => void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true)}
                 onOpenPlaylistPopover={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   setPlaylistPopoverPos((prev) =>
@@ -775,128 +767,129 @@ export default function App() {
                 }}
               />
             )}
-
-            {activeView === 'rooms' && (
-              <RoomsView
-                currentTrack={currentTrack}
-                roomCode={roomCode}
-                participants={participants}
-                chatMessages={chatMessages}
-                onCreateRoom={() => connectToRoom(generateRoomCode(), true)}
-                onJoinRoom={(code) => connectToRoom(code, false)}
-                onLeaveRoom={leaveRoom}
-                onSendChat={(text) => {
-                  if (!roomCode) return;
-                  const msg: RoomChatMessage = {
-                    id: `msg-${Date.now()}`,
-                    roomCode,
-                    senderId: session.userId,
-                    senderName: session.displayName,
-                    avatarColor: session.avatarColor,
-                    text,
-                    type: 'chat',
-                    timestamp: Date.now(),
-                  };
-                  setChatMessages((prev) => [...prev, msg]);
-                  roomClientRef.current.send({ kind: 'chat', message: msg });
-                }}
-                onRequestQueueTrack={(track) => {
-                  if (!roomCode) return;
-                  const msg: RoomChatMessage = {
-                    id: `req-${Date.now()}`,
-                    roomCode,
-                    senderId: session.userId,
-                    senderName: session.displayName,
-                    avatarColor: session.avatarColor,
-                    text: 'queued a track request',
-                    type: 'queue-request',
-                    track,
-                    timestamp: Date.now(),
-                  };
-                  setChatMessages((prev) => [...prev, msg]);
-                  roomClientRef.current.send({ kind: 'chat', message: msg });
-                }}
-                onPlayTrack={playTrackNow}
-              />
-            )}
           </main>
         </div>
 
-        {/* PERSISTENT MINI PLAYER BAR (with Neon Progress Line!) */}
-        <footer className="mw-mini-player">
-          <div className="mini-left" onClick={() => setActiveView('now-playing')}>
-            <img className="mini-thumb" src={currentTrack.artworkUrl} alt={currentTrack.title} />
-            <div className="mini-meta">
-              <strong>{currentTrack.title}</strong>
-              <span>{currentTrack.artist}</span>
+        {/* PERSISTENT MINI PLAYER BAR — Hidden completely when Fullscreen Player is open;
+            entire bar is interactive to tap/click to open fullscreen player */}
+        {!isFullscreenPlayer && (
+          <footer
+            className="mw-mini-player interactive"
+            role="button"
+            tabIndex={0}
+            aria-label={`Open fullscreen player for ${currentTrack.title}`}
+            onClick={() => setActiveView('now-playing')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveView('now-playing');
+              }
+            }}
+          >
+            <div className="mini-left">
+              <img className="mini-thumb" src={currentTrack.artworkUrl} alt={currentTrack.title} />
+              <div className="mini-meta">
+                <strong>{currentTrack.title}</strong>
+                <span>{currentTrack.artist}</span>
+              </div>
             </div>
-          </div>
 
-          <div className="mini-center">
-            <div className="mini-controls">
-              <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={handlePrev} aria-label="Previous">
-                <SkipBack size={15} />
-              </button>
-              <button type="button" className="play-btn" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'}>
-                {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />}
-              </button>
-              <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={handleNext} aria-label="Next">
-                <SkipForward size={15} />
-              </button>
+            <div className="mini-center" onClick={(e) => e.stopPropagation()}>
+              <div className="mini-controls">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePrev();
+                  }}
+                  aria-label="Previous"
+                >
+                  <SkipBack size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="play-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlay();
+                  }}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                >
+                  {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleNext();
+                  }}
+                  aria-label="Next"
+                >
+                  <SkipForward size={15} />
+                </button>
+              </div>
+              <NeonProgressLine
+                compact
+                currentTime={currentTime}
+                duration={currentTrack.duration || 200}
+                onSeek={handleSeek}
+              />
             </div>
-            <NeonProgressLine
-              compact
-              currentTime={currentTime}
-              duration={currentTrack.duration || 200}
-              onSeek={handleSeek}
-            />
-          </div>
 
-          <div className="mini-right">
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 32, height: 32 }}
-              onClick={() => toggleFavorite(currentTrack)}
-              aria-label="Favorite"
-            >
-              <Heart size={15} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 32, height: 32 }}
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setPlaylistPopoverPos((prev) =>
-                  prev ? null : { x: Math.min(window.innerWidth - 286, rect.left - 180), y: rect.top - 180 },
-                );
-              }}
-              aria-label="Add to Playlist"
-            >
-              <ListPlus size={15} />
-            </button>
-            <Volume2 size={15} color="var(--text-muted)" />
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={volume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setVolume(v);
-                audioEngine.setVolume(v);
-              }}
-              style={{ width: 92, accentColor: 'var(--bg-accent)' }}
-              aria-label="Volume"
-            />
-          </div>
-        </footer>
+            <div className="mini-right" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 32, height: 32 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFavorite(currentTrack);
+                }}
+                aria-label="Favorite"
+              >
+                <Heart size={15} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 32, height: 32 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setPlaylistPopoverPos((prev) =>
+                    prev ? null : { x: Math.min(window.innerWidth - 286, rect.left - 180), y: rect.top - 180 },
+                  );
+                }}
+                aria-label="Add to Playlist"
+              >
+                <ListPlus size={15} />
+              </button>
+              <Volume2 size={15} color="var(--text-muted)" />
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={volume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setVolume(v);
+                  audioEngine.setVolume(v);
+                }}
+                style={{ width: 92, accentColor: 'var(--bg-accent)' }}
+                aria-label="Volume"
+              />
+            </div>
+          </footer>
+        )}
 
-        {/* MOBILE / TABLET FLOATING FROSTED BOTTOM DOCK */}
+        {/* CLEANED MOBILE BOTTOM NAVIGATION BAR (4 essential tabs) */}
         <nav className="mw-bottom-dock" aria-label="Mobile Navigation">
-          {NAV_ITEMS.map((item) => (
+          {MOBILE_NAV.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -904,7 +897,7 @@ export default function App() {
               onClick={() => setActiveView(item.id)}
             >
               {item.icon}
-              <span>{item.shortLabel}</span>
+              <span>{item.label}</span>
             </button>
           ))}
           <button
@@ -965,32 +958,79 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Settings Drawer (Appearance Studio, Equalizer, Connected APIs, Downloads/Storage, Account) */}
+      {/* Unified Settings Drawer Catalogue */}
       <SettingsDrawer
         open={settingsOpen}
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         appearance={appearance}
         equalizer={equalizer}
+        crossfade={crossfade}
         defaultAppearance={DEFAULT_APPEARANCE}
         defaultEqualizer={DEFAULT_EQUALIZER}
+        defaultCrossfade={DEFAULT_CROSSFADE}
         onPreviewAppearance={(next) => applyAppearanceToDom(next, currentTrack)}
         onLiveEqualizerChange={(next) => {
           setEqualizer(next);
           audioEngine.applyEqualizer(next);
         }}
-        onApplySettings={({ appearance: nextApp, equalizer: nextEq }) => {
+        onLiveCrossfadeChange={(next) => {
+          setCrossfade(next);
+          audioEngine.setCrossfade(next);
+        }}
+        onApplySettings={({ appearance: nextApp, equalizer: nextEq, crossfade: nextCf }) => {
           setAppearance(nextApp);
           setEqualizer(nextEq);
+          setCrossfade(nextCf);
           audioEngine.applyEqualizer(nextEq);
+          audioEngine.setCrossfade(nextCf);
         }}
         onWallpaperUploaded={(url, patch) => {
           setWallpaperUrl(url);
           setAppearance((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, ...patch } }));
         }}
+        currentTrack={currentTrack}
         downloads={downloads}
         services={services}
         session={session}
+        roomCode={roomCode}
+        participants={participants}
+        chatMessages={chatMessages}
+        onCreateRoom={() => connectToRoom(generateRoomCode(), true)}
+        onJoinRoom={(code) => connectToRoom(code, false)}
+        onLeaveRoom={leaveRoom}
+        onSendChat={(text) => {
+          if (!roomCode) return;
+          const msg: RoomChatMessage = {
+            id: `msg-${Date.now()}`,
+            roomCode,
+            senderId: session.userId,
+            senderName: session.displayName,
+            avatarColor: session.avatarColor,
+            text,
+            type: 'chat',
+            timestamp: Date.now(),
+          };
+          setChatMessages((prev) => [...prev, msg]);
+          roomClientRef.current.send({ kind: 'chat', message: msg });
+        }}
+        onRequestQueueTrack={(track) => {
+          if (!roomCode) return;
+          const msg: RoomChatMessage = {
+            id: `req-${Date.now()}`,
+            roomCode,
+            senderId: session.userId,
+            senderName: session.displayName,
+            avatarColor: session.avatarColor,
+            text: 'queued a track request',
+            type: 'queue-request',
+            track,
+            timestamp: Date.now(),
+          };
+          setChatMessages((prev) => [...prev, msg]);
+          roomClientRef.current.send({ kind: 'chat', message: msg });
+        }}
+        onPlayTrack={playTrackNow}
         onToggleDownloadPause={(id) =>
           setDownloads((prev) =>
             prev.map((d) =>
@@ -1016,8 +1056,8 @@ export default function App() {
           } else {
             setSession({
               userId: `user-${Date.now()}`,
-              email: email || 'listener@musicworm.app',
-              displayName: mode === 'google' ? 'Google Music User' : 'Music Worm Member',
+              email: email || 'listener@opplayer.app',
+              displayName: mode === 'google' ? 'Google Music User' : 'opplayer Member',
               mode: 'demo',
               avatarColor: '#22d3ee',
             });
@@ -1028,7 +1068,7 @@ export default function App() {
             id: `err-${Date.now()}`,
             title: 'Upstream Provider Rate Limit',
             userMessage:
-              'Spotify Development Mode temporarily declined this request. Music Worm automatically fell back to JioSaavn & local playback.',
+              'Spotify Development Mode temporarily declined this request. opplayer automatically fell back to JioSaavn & local playback.',
             code: 'SPOTIFY_DEV_LIMIT_403',
             timestamp: new Date().toLocaleTimeString(),
             technicalDetails: JSON.stringify(

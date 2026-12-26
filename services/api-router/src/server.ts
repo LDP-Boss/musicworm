@@ -113,7 +113,7 @@ app.get('/search', async (c) => {
 
   if (allTracks.length < 4) {
     allTracks.push(...searchFallbackCatalog(q));
-    if (q) warnings.push('Supplemented results with built-in Music Worm catalog.');
+    if (q) warnings.push('Supplemented results with built-in opplayer catalog.');
   }
 
   const results = deduplicateTracks(allTracks).slice(0, limit);
@@ -386,5 +386,5 @@ app.notFound((c) => {
 
 const port = Number(process.env.PORT || 8787);
 serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`Music Worm api-router listening on http://localhost:${info.port}`);
+  console.log(`opplayer api-router listening on http://localhost:${info.port}`);
 });

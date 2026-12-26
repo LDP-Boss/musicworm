@@ -1,8 +1,8 @@
-// Capacitor configuration for Android & iOS (com.musicworm.player)
+// Capacitor configuration for Android & iOS (com.opplayer.app)
 // Install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios when ready to build native apps.
 const config = {
-  appId: 'com.musicworm.player',
-  appName: 'Music Worm',
+  appId: 'com.opplayer.app',
+  appName: 'opplayer',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

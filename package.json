@@ -2,7 +2,7 @@
   "name": "music-worm",
   "private": true,
   "version": "1.1.0",
-  "description": "Music Worm (com.musicworm.player) — Cross-platform music streaming & local player",
+  "description": "opplayer (com.opplayer.app) — Cross-platform music streaming & local player",
   "workspaces": [
     "packages/*",
     "services/*",
