@@ -1,33 +1,324 @@
-import type { RoomChatMessage, RoomParticipant, RoomPlaybackState, Track } from '@have-n/shared';
+import type {
+  Playlist,
+  RoomChatMessage,
+  RoomParticipant,
+  RoomPlaybackState,
+  Track,
+} from '@have-n/shared';
 
 export interface AuthSession {
   userId: string;
   email: string;
   displayName: string;
-  mode: 'guest' | 'supabase' | 'demo';
+  mode: 'guest' | 'supabase';
   avatarColor: string;
+  avatarUrl?: string;
+  provider?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: number;
 }
 
-export const SUPABASE_CONFIGURED = Boolean(
-  import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY,
-);
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim().replace(/\/$/, '') || '';
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+
+export const SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 const AVATAR_COLORS = ['#67e8f9', '#a78bfa', '#f472b6', '#34d399', '#fbbf24', '#fb923c'];
+
+function pickAvatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
 
 export function createGuestSession(): AuthSession {
   return {
     userId: `guest-${Math.random().toString(36).slice(2, 8)}`,
-    email: 'guest@opplayer.app',
-    displayName: 'Guest Listener',
+    email: 'Guest browsing',
+    displayName: 'Guest',
     mode: 'guest',
-    avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+    avatarColor: '#38bdf8',
   };
 }
 
+interface SupabaseAuthResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  user?: {
+    id: string;
+    email?: string;
+    user_metadata?: {
+      full_name?: string;
+      name?: string;
+      avatar_url?: string;
+    };
+    app_metadata?: {
+      provider?: string;
+    };
+  };
+  error_description?: string;
+  msg?: string;
+  message?: string;
+}
+
+function toAuthSession(data: SupabaseAuthResponse): AuthSession {
+  const user = data.user;
+  if (!user || !data.access_token) {
+    throw new Error('Supabase did not return an active session. Confirm your email if required.');
+  }
+  const email = user.email || 'listener@opplayer.app';
+  const displayName =
+    user.user_metadata?.full_name ||
+    user.user_metadata?.name ||
+    email.split('@')[0] ||
+    'Listener';
+
+  return {
+    userId: user.id,
+    email,
+    displayName,
+    mode: 'supabase',
+    avatarColor: pickAvatarColor(user.id),
+    avatarUrl: user.user_metadata?.avatar_url,
+    provider: user.app_metadata?.provider || 'email',
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
+  };
+}
+
+function authHeaders(accessToken?: string): HeadersInit {
+  const headers: Record<string, string> = {
+    apikey: SUPABASE_ANON_KEY,
+    'Content-Type': 'application/json',
+  };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  return headers;
+}
+
+function assertConfigured() {
+  if (!SUPABASE_CONFIGURED) {
+    throw new Error(
+      'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your environment.',
+    );
+  }
+}
+
+export async function signInWithEmailPassword(email: string, password: string): Promise<AuthSession> {
+  assertConfigured();
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ email, password }),
+  });
+  const data = (await res.json()) as SupabaseAuthResponse;
+  if (!res.ok) {
+    throw new Error(data.error_description || data.msg || data.message || `Sign in failed (${res.status})`);
+  }
+  return toAuthSession(data);
+}
+
+export async function signUpWithEmailPassword(email: string, password: string): Promise<AuthSession | null> {
+  assertConfigured();
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ email, password }),
+  });
+  const data = (await res.json()) as SupabaseAuthResponse;
+  if (!res.ok) {
+    throw new Error(data.error_description || data.msg || data.message || `Sign up failed (${res.status})`);
+  }
+  if (!data.access_token) return null; // email verification required
+  return toAuthSession(data);
+}
+
+export async function sendEmailOtp(email: string): Promise<void> {
+  assertConfigured();
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/otp`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ email, create_user: true }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as SupabaseAuthResponse;
+    throw new Error(data.error_description || data.msg || data.message || `Could not send OTP (${res.status})`);
+  }
+}
+
+export async function verifyEmailOtp(email: string, token: string): Promise<AuthSession> {
+  assertConfigured();
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ email, token, type: 'email' }),
+  });
+  const data = (await res.json()) as SupabaseAuthResponse;
+  if (!res.ok) {
+    throw new Error(data.error_description || data.msg || data.message || `Invalid OTP (${res.status})`);
+  }
+  return toAuthSession(data);
+}
+
+export function startGoogleOAuth(): void {
+  assertConfigured();
+  const redirectTo = window.location.origin + window.location.pathname;
+  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(
+    redirectTo,
+  )}`;
+  window.location.href = url;
+}
+
+/** Recovers session returned in URL hash after Google OAuth redirect. */
+export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> {
+  if (!SUPABASE_CONFIGURED || typeof window === 'undefined') return null;
+  const hash = window.location.hash;
+  if (!hash || !hash.includes('access_token=')) return null;
+
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token') || undefined;
+  const expiresIn = Number(params.get('expires_in') || 3600);
+  if (!accessToken) return null;
+
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: authHeaders(accessToken),
+  });
+  if (!res.ok) return null;
+  const user = (await res.json()) as SupabaseAuthResponse['user'];
+  if (!user) return null;
+
+  // Clean hash tokens from URL
+  window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+
+  return toAuthSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_in: expiresIn,
+    user,
+  });
+}
+
+export async function signOutSupabase(session: AuthSession): Promise<void> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return;
+  try {
+    await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+      method: 'POST',
+      headers: authHeaders(session.accessToken),
+    });
+  } catch {
+    // ignore network errors during sign out
+  }
+}
+
+/* ==========================================================================
+   Cloud Library Sync (Favorites, Playlists, Recently Played)
+   ========================================================================== */
+export interface CloudLibrarySnapshot {
+  favorites: Track[];
+  playlists: Playlist[];
+  recentlyPlayed: Track[];
+}
+
+export async function pullCloudLibrary(session: AuthSession): Promise<CloudLibrarySnapshot | null> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return null;
+  const headers = authHeaders(session.accessToken);
+  try {
+    const [favRes, plRes, profRes] = await Promise.all([
+      fetch(`${SUPABASE_URL}/rest/v1/favorites?user_id=eq.${session.userId}&select=metadata`, { headers }),
+      fetch(`${SUPABASE_URL}/rest/v1/playlists?user_id=eq.${session.userId}&select=id,name,description,created_at,updated_at`, { headers }),
+      fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${session.userId}&select=settings`, { headers }),
+    ]);
+
+    const favRows = favRes.ok ? ((await favRes.json()) as Array<{ metadata?: Track }>) : [];
+    const plRows = plRes.ok
+      ? ((await plRes.json()) as Array<{
+          id: string;
+          name: string;
+          description?: string;
+          created_at: string;
+          updated_at: string;
+        }>)
+      : [];
+    const profRows = profRes.ok
+      ? ((await profRes.json()) as Array<{ settings?: { recentlyPlayed?: Track[] } }>)
+      : [];
+
+    const favorites = favRows.map((r) => r.metadata).filter((t): t is Track => Boolean(t?.id));
+    const playlists: Playlist[] = plRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      trackIds: [],
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+    const recentlyPlayed = Array.isArray(profRows[0]?.settings?.recentlyPlayed)
+      ? profRows[0]!.settings!.recentlyPlayed!
+      : [];
+
+    return { favorites, playlists, recentlyPlayed };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncFavoriteToCloud(
+  session: AuthSession,
+  track: Track,
+  added: boolean,
+): Promise<void> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return;
+  const headers = authHeaders(session.accessToken);
+  try {
+    if (added) {
+      await fetch(`${SUPABASE_URL}/rest/v1/favorites?on_conflict=user_id,track_id`, {
+        method: 'POST',
+        headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          user_id: session.userId,
+          track_id: track.id,
+          source: track.source,
+          metadata: track,
+        }),
+      });
+    } else {
+      await fetch(
+        `${SUPABASE_URL}/rest/v1/favorites?user_id=eq.${session.userId}&track_id=eq.${encodeURIComponent(track.id)}`,
+        { method: 'DELETE', headers },
+      );
+    }
+  } catch {
+    // keep local state intact
+  }
+}
+
+export async function syncRecentlyPlayedToCloud(
+  session: AuthSession,
+  recentlyPlayed: Track[],
+): Promise<void> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return;
+  const headers = authHeaders(session.accessToken);
+  try {
+    await fetch(`${SUPABASE_URL}/rest/v1/profiles?on_conflict=id`, {
+      method: 'POST',
+      headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        id: session.userId,
+        display_name: session.displayName,
+        settings: { recentlyPlayed: recentlyPlayed.slice(0, 24) },
+        updated_at: new Date().toISOString(),
+      }),
+    });
+  } catch {
+    // keep local state intact
+  }
+}
+
 /**
- * Listen Together Realtime Channel
- * Uses Supabase Realtime Broadcast when configured and automatically uses
- * browser BroadcastChannel (`room:{code}`) so multi-tab sync works right away!
+ * Listen Together Realtime Channel (BroadcastChannel for instant multi-tab sync)
  */
 export interface RoomEventPayload {
   kind: 'playback' | 'chat' | 'presence' | 'queue-request';

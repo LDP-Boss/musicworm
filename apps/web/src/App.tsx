@@ -42,7 +42,7 @@ import { NeonProgressLine } from './components/NeonProgressLine';
 import { NowPlayingView } from './components/NowPlayingView';
 import { ParticleCanvas } from './components/ParticleCanvas';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
-import { DEMO_TRACKS, EQ_PRESETS } from './data/catalog';
+import { EQ_PRESETS } from './data/catalog';
 import { DEFAULT_THEME_ID } from './data/themes';
 import {
   fetchRadioRecommendations,
@@ -53,6 +53,13 @@ import {
 } from './lib/api';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
 import { applyAlbumArtSync } from './lib/colorSync';
+import {
+  hapticDouble,
+  hapticLight,
+  hapticMedium,
+  isHapticsEnabled,
+  setHapticsEnabled,
+} from './lib/haptics';
 import { loadWallpaperBlob, readJson, writeJson } from './lib/storage';
 import {
   type AuthSession,
@@ -60,6 +67,10 @@ import {
   createGuestSession,
   generateRoomCode,
   ListenTogetherClient,
+  pullCloudLibrary,
+  recoverOAuthSessionFromUrl,
+  syncFavoriteToCloud,
+  syncRecentlyPlayedToCloud,
 } from './lib/supabase';
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -70,7 +81,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   albumArtSync: false,
   particles: 'fireflies',
   particleDensity: 0.85,
-  vibration: 'bass-only',
+  vibration: 'off', // Haptics default OFF
   wallpaper: {
     enabled: false,
     opacity: 0.55,
@@ -105,24 +116,24 @@ const DEFAULT_CROSSFADE: CrossfadeSettings = {
 const INITIAL_SERVICES: ConnectedService[] = [
   {
     id: 'jiosaavn',
-    name: 'JioSaavn (Unofficial)',
+    name: 'JioSaavn',
     connected: true,
-    status: 'demo',
-    note: 'Primary streaming & Telugu / Tollywood catalog',
+    status: 'online',
+    note: 'Primary streaming & Telugu / regional catalog',
   },
   {
     id: 'gaana',
-    name: 'Gaana (Unofficial)',
+    name: 'Gaana',
     connected: false,
     status: 'disconnected',
-    note: 'Secondary regional Indian catalog fallback',
+    note: 'Secondary regional catalog fallback',
   },
   {
     id: 'youtube',
     name: 'YouTube Data API v3',
-    connected: false,
-    status: 'disconnected',
-    note: 'Music-only (videoCategoryId=10) + youtube.readonly OAuth',
+    connected: true,
+    status: 'online',
+    note: 'Music-only (videoCategoryId=10) discovery & search',
   },
   {
     id: 'spotify',
@@ -140,9 +151,8 @@ const INITIAL_SERVICES: ConnectedService[] = [
   },
 ];
 
-// Clean essential navigation (Queue lives in Fullscreen Player; Room & Sign In live in Settings)
 const DESKTOP_NAV: Array<{ id: NavView; label: string; icon: React.ReactNode }> = [
-  { id: 'discover', label: 'Discover', icon: <Compass size={19} /> },
+  { id: 'discover', label: 'Home', icon: <Compass size={19} /> },
   { id: 'search', label: 'Search', icon: <Search size={19} /> },
   { id: 'library', label: 'Library', icon: <Library size={19} /> },
   { id: 'now-playing', label: 'Now Playing', icon: <Disc3 size={19} /> },
@@ -172,6 +182,7 @@ export default function App() {
     ...DEFAULT_APPEARANCE,
     ...readWithFallback<Partial<AppearanceSettings>>('opplayer:appearance', 'musicworm:appearance', {}),
   }));
+  const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() => isHapticsEnabled());
   const [equalizer, setEqualizer] = useState<EqualizerSettings>(() => {
     const saved = readWithFallback<Partial<EqualizerSettings>>('opplayer:equalizer', 'musicworm:equalizer', {});
     const bands =
@@ -185,18 +196,17 @@ export default function App() {
     readWithFallback('opplayer:autoplay', 'musicworm:autoplay', true),
   );
   const [favorites, setFavorites] = useState<Track[]>(() =>
-    readWithFallback('opplayer:favorites', 'musicworm:favorites', []),
+    readWithFallback<Track[]>('opplayer:favorites', 'musicworm:favorites', []).filter(
+      (t) => !t.isDemoSynth && t.source !== 'demo',
+    ),
+  );
+  const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>(() =>
+    readJson<Track[]>('opplayer:recently-played', []).filter(
+      (t) => !t.isDemoSynth && t.source !== 'demo',
+    ),
   );
   const [playlists, setPlaylists] = useState<Playlist[]>(() =>
-    readWithFallback('opplayer:playlists', 'musicworm:playlists', [
-      {
-        id: 'pl-midnight-op',
-        name: 'Midnight Sanctuary',
-        trackIds: [DEMO_TRACKS[0].id, DEMO_TRACKS[1].id, DEMO_TRACKS[2].id],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    ]),
+    readWithFallback<Playlist[]>('opplayer:playlists', 'musicworm:playlists', []),
   );
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
@@ -205,9 +215,9 @@ export default function App() {
     readWithFallback('opplayer:session', 'musicworm:session', createGuestSession()),
   );
 
-  // Player state
-  const [queue, setQueue] = useState<Track[]>(DEMO_TRACKS);
-  const [queueIndex, setQueueIndex] = useState(0);
+  // Clean empty/idle player state until the user picks a song
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(0.78);
@@ -235,15 +245,53 @@ export default function App() {
   );
   const [debugEntries, setDebugEntries] = useState<ApiDebugEntry[]>([]);
 
-  // Room (Listen Together) state — managed inside Settings catalogue
+  // Room (Listen Together) state — inside Settings catalogue
   const roomClientRef = useRef(new ListenTogetherClient());
   const playRequestRef = useRef(0);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
 
-  const currentTrack = queue[queueIndex] ?? DEMO_TRACKS[0];
+  const currentTrack: Track | null = queueIndex >= 0 ? queue[queueIndex] ?? null : null;
   const isFullscreenPlayer = activeView === 'now-playing';
+
+  const syncFromCloud = useCallback(async (activeSession: AuthSession) => {
+    const cloud = await pullCloudLibrary(activeSession);
+    if (!cloud) return;
+    if (cloud.favorites.length) {
+      setFavorites((prev) => {
+        const map = new Map<string, Track>();
+        for (const t of [...cloud.favorites, ...prev]) map.set(t.id, t);
+        return [...map.values()];
+      });
+    }
+    if (cloud.playlists.length) {
+      setPlaylists((prev) => {
+        const map = new Map<string, Playlist>();
+        for (const p of [...cloud.playlists, ...prev]) map.set(p.id, p);
+        return [...map.values()];
+      });
+    }
+    if (cloud.recentlyPlayed.length) {
+      setRecentlyPlayed((prev) => {
+        const map = new Map<string, Track>();
+        for (const t of [...cloud.recentlyPlayed, ...prev]) map.set(t.id, t);
+        return [...map.values()].slice(0, 24);
+      });
+    }
+  }, []);
+
+  // Recover OAuth redirect session from Supabase URL hash on boot
+  useEffect(() => {
+    void recoverOAuthSessionFromUrl().then((oauthSession) => {
+      if (oauthSession) {
+        setSession(oauthSession);
+        void syncFromCloud(oauthSession);
+      } else if (session.mode === 'supabase') {
+        void syncFromCloud(session);
+      }
+    });
+  }, []);
 
   const applyAppearanceToDom = useCallback(
     (appCfg: AppearanceSettings, track: Track | null) => {
@@ -271,6 +319,7 @@ export default function App() {
 
   useEffect(() => writeJson('opplayer:autoplay', autoplayRadio), [autoplayRadio]);
   useEffect(() => writeJson('opplayer:favorites', favorites), [favorites]);
+  useEffect(() => writeJson('opplayer:recently-played', recentlyPlayed), [recentlyPlayed]);
   useEffect(() => writeJson('opplayer:playlists', playlists), [playlists]);
   useEffect(() => writeJson('opplayer:session', session), [session]);
 
@@ -287,7 +336,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!currentTrack) return;
+    if (!currentTrack) {
+      setLyrics(null);
+      return;
+    }
     let cancelled = false;
     void fetchTrackLyrics(currentTrack).then((res) => {
       if (!cancelled) setLyrics(res);
@@ -296,6 +348,20 @@ export default function App() {
       cancelled = true;
     };
   }, [currentTrack?.id]);
+
+  const recordRecentlyPlayed = useCallback(
+    (track: Track) => {
+      if (track.isDemoSynth || track.source === 'demo') return;
+      setRecentlyPlayed((prev) => {
+        const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 24);
+        if (session.mode === 'supabase') {
+          void syncRecentlyPlayedToCloud(session, next);
+        }
+        return next;
+      });
+    },
+    [session],
+  );
 
   const broadcastRoomState = useCallback(
     (track: Track | null, playing: boolean, positionSec: number) => {
@@ -334,38 +400,62 @@ export default function App() {
     (track: Track, startRadio = false) => {
       const reqId = ++playRequestRef.current;
       audioEngine.resumeOnUserGesture();
-
       const prepared = normalizeTrack(track);
 
-      // Immediately update UI to show the selected track at index 0
-      setQueue((prev) => {
-        if (startRadio) return [prepared, ...prev.filter((t) => t.id !== prepared.id)];
-        return [prepared, ...prev.filter((t) => t.id !== prepared.id)];
-      });
+      setQueue((prev) => [prepared, ...prev.filter((t) => t.id !== prepared.id)]);
       setQueueIndex(0);
       setCurrentTime(0);
 
       const startPlayback = (resolved: Track) => {
-        if (reqId !== playRequestRef.current) return; // stale click ignored
+        if (reqId !== playRequestRef.current) return;
         setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
         audioEngine.loadTrack(resolved, true);
         setIsPlaying(audioEngine.getIsPlaying());
+        recordRecentlyPlayed(resolved);
         broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
         if (startRadio && autoplayRadio) {
           void refillRadioIfNeeded(resolved, 1, 0, true);
         }
       };
 
-      if (prepared.streamUrl || prepared.isDemoSynth || prepared.source === 'local') {
+      if (prepared.streamUrl || prepared.source === 'local') {
         startPlayback(prepared);
       } else {
         setIsPlaying(false);
-        void resolveTrackStream(prepared).then((resolved) => {
-          startPlayback(resolved);
-        });
+        void resolveTrackStream(prepared).then(startPlayback);
       }
     },
-    [autoplayRadio, broadcastRoomState, refillRadioIfNeeded],
+    [autoplayRadio, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
+  );
+
+  const playMixNow = useCallback(
+    (tracks: Track[]) => {
+      if (!tracks.length) return;
+      const normalized = tracks.map(normalizeTrack);
+      setQueue(normalized);
+      setQueueIndex(0);
+      setCurrentTime(0);
+      const first = normalized[0];
+      const reqId = ++playRequestRef.current;
+      audioEngine.resumeOnUserGesture();
+
+      const start = (resolved: Track) => {
+        if (reqId !== playRequestRef.current) return;
+        setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
+        audioEngine.loadTrack(resolved, true);
+        setIsPlaying(audioEngine.getIsPlaying());
+        recordRecentlyPlayed(resolved);
+        broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
+      };
+
+      if (first.streamUrl || first.source === 'local') {
+        start(first);
+      } else {
+        setIsPlaying(false);
+        void resolveTrackStream(first).then(start);
+      }
+    },
+    [broadcastRoomState, recordRecentlyPlayed],
   );
 
   const loadAndPlayAtIndex = useCallback(
@@ -383,18 +473,19 @@ export default function App() {
         setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
         audioEngine.loadTrack(resolved, true);
         setIsPlaying(audioEngine.getIsPlaying());
+        recordRecentlyPlayed(resolved);
         broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
         void refillRadioIfNeeded(resolved, queue.length, idx);
       };
 
-      if (prepared.streamUrl || prepared.isDemoSynth || prepared.source === 'local') {
+      if (prepared.streamUrl || prepared.source === 'local') {
         start(prepared);
       } else {
         setIsPlaying(false);
         void resolveTrackStream(prepared).then(start);
       }
     },
-    [queue, broadcastRoomState, refillRadioIfNeeded],
+    [queue, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
   );
 
   const handleNext = useCallback(() => {
@@ -406,6 +497,7 @@ export default function App() {
   }, [queue.length, queueIndex, shuffle, loadAndPlayAtIndex]);
 
   const handlePrev = useCallback(() => {
+    if (!queue.length) return;
     audioEngine.resumeOnUserGesture();
     if (currentTime > 4) {
       audioEngine.seek(0);
@@ -430,13 +522,14 @@ export default function App() {
       } else {
         audioEngine.play();
       }
-      setIsPlaying(true);
-      broadcastRoomState(currentTrack, true, audioEngine.getCurrentTime());
+      setIsPlaying(audioEngine.getIsPlaying());
+      broadcastRoomState(currentTrack, audioEngine.getIsPlaying(), audioEngine.getCurrentTime());
     }
   }, [currentTrack, isPlaying, broadcastRoomState]);
 
   const handleSeek = useCallback(
     (sec: number) => {
+      if (!currentTrack) return;
       audioEngine.seek(sec);
       setCurrentTime(sec);
       broadcastRoomState(currentTrack, isPlaying, sec);
@@ -483,23 +576,14 @@ export default function App() {
       if (ts - lastTimeUpdate > 200) {
         lastTimeUpdate = ts;
         if (audioEngine.getIsPlaying()) {
-          const t = audioEngine.getCurrentTime();
-          setCurrentTime(t);
-          if (currentTrack && t >= currentTrack.duration) {
-            if (repeat) {
-              audioEngine.seek(0);
-              setCurrentTime(0);
-            } else {
-              handleNext();
-            }
-          }
+          setCurrentTime(audioEngine.getCurrentTime());
         }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [appearance.vibration, currentTrack, repeat, handleNext]);
+  }, [appearance.vibration]);
 
   useEffect(() => {
     if (!downloads.some((d) => d.status === 'downloading')) return;
@@ -516,11 +600,11 @@ export default function App() {
   }, [downloads]);
 
   const toggleFavorite = (track: Track) => {
-    setFavorites((prev) =>
-      prev.some((f) => f.id === track.id)
-        ? prev.filter((f) => f.id !== track.id)
-        : [track, ...prev],
-    );
+    const exists = favorites.some((f) => f.id === track.id);
+    setFavorites((prev) => (exists ? prev.filter((f) => f.id !== track.id) : [track, ...prev]));
+    if (session.mode === 'supabase') {
+      void syncFavoriteToCloud(session, track, !exists);
+    }
   };
 
   const enqueueDownload = (track: Track, quality: AudioQuality) => {
@@ -560,7 +644,7 @@ export default function App() {
         senderId: 'system',
         senderName: 'opplayer',
         avatarColor: '#22d3ee',
-        text: `Joined room:${normalized}. Open another tab with the same code to test live drift-compensated sync!`,
+        text: `Joined room:${normalized}. Open another tab with the same code for live sync.`,
         type: 'system',
         timestamp: Date.now(),
       },
@@ -603,7 +687,7 @@ export default function App() {
     );
   }
 
-  const isFav = favorites.some((f) => f.id === currentTrack.id);
+  const isFav = currentTrack ? favorites.some((f) => f.id === currentTrack.id) : false;
 
   return (
     <>
@@ -611,7 +695,6 @@ export default function App() {
       <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} />
 
       <div className="mw-shell">
-        {/* DESKTOP LEFT SIDEBAR RAIL */}
         <aside className="mw-sidebar" aria-label="Primary Navigation">
           <div className="brand-group">
             <div className="brand-mark">OP</div>
@@ -627,7 +710,11 @@ export default function App() {
                 key={item.id}
                 type="button"
                 className={`nav-item ${activeView === item.id ? 'active' : ''}`}
-                onClick={() => setActiveView(item.id)}
+                onClick={() => {
+                  if (item.id === 'now-playing') hapticMedium();
+                  else hapticLight();
+                  setActiveView(item.id);
+                }}
               >
                 {item.icon}
                 <span>{item.label}</span>
@@ -641,6 +728,7 @@ export default function App() {
                 type="button"
                 className="nav-item"
                 onClick={() => {
+                  hapticLight();
                   setSettingsTab('room');
                   setSettingsOpen(true);
                 }}
@@ -653,6 +741,7 @@ export default function App() {
               type="button"
               className="nav-item"
               onClick={() => {
+                hapticLight();
                 setSettingsTab('appearance');
                 setSettingsOpen(true);
               }}
@@ -663,9 +752,7 @@ export default function App() {
           </div>
         </aside>
 
-        {/* MAIN COLUMN */}
-        <div className={`mw-main-col ${isFullscreenPlayer ? 'is-fullscreen' : ''}`}>
-          {/* SIMPLIFIED TOP HEADER BAR — No Settings, No Dark Mode Toggle, No Sign In */}
+        <div className={`mw-main-col ${isFullscreenPlayer || !currentTrack ? 'is-fullscreen' : ''}`}>
           <header className="mw-topbar">
             <div className="mobile-brand">
               <div className="brand-mark" style={{ width: 32, height: 32, fontSize: '0.78rem' }}>
@@ -681,6 +768,7 @@ export default function App() {
                   className="pill-btn"
                   style={{ height: 32, padding: '0 10px', fontSize: '0.74rem' }}
                   onClick={() => {
+                    hapticLight();
                     setSettingsTab('room');
                     setSettingsOpen(true);
                   }}
@@ -700,10 +788,13 @@ export default function App() {
             {activeView === 'discover' && (
               <DiscoverView
                 currentTrack={currentTrack}
+                recentlyPlayed={recentlyPlayed}
                 favorites={favorites}
                 onPlayTrack={(t, radio) => playTrackNow(t, radio)}
+                onPlayMix={(tracks) => playMixNow(tracks)}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
+                onGoSearch={() => setActiveView('search')}
               />
             )}
 
@@ -725,7 +816,8 @@ export default function App() {
                 downloads={downloads}
                 onPlayTrack={playTrackNow}
                 onToggleFavorite={toggleFavorite}
-                onCreatePlaylist={(name) =>
+                onCreatePlaylist={(name) => {
+                  hapticDouble();
                   setPlaylists((prev) => [
                     ...prev,
                     {
@@ -735,21 +827,27 @@ export default function App() {
                       createdAt: new Date().toISOString(),
                       updatedAt: new Date().toISOString(),
                     },
-                  ])
-                }
-                onDeletePlaylist={(id) => setPlaylists((prev) => prev.filter((p) => p.id !== id))}
-                onAddTrackToPlaylist={(playlistId, track) =>
+                  ]);
+                }}
+                onDeletePlaylist={(id) => {
+                  hapticLight();
+                  setPlaylists((prev) => prev.filter((p) => p.id !== id));
+                }}
+                onAddTrackToPlaylist={(playlistId, track) => {
+                  hapticDouble();
                   setPlaylists((prev) =>
                     prev.map((p) =>
                       p.id === playlistId && !p.trackIds.includes(track.id)
                         ? { ...p, trackIds: [...p.trackIds, track.id], updatedAt: new Date().toISOString() }
                         : p,
                     ),
-                  )
-                }
+                  );
+                }}
                 onAddLocalTracks={(tracks) => {
+                  hapticDouble();
                   setLocalTracks((prev) => [...tracks, ...prev]);
                   setQueue((prev) => [...prev, ...tracks]);
+                  if (queueIndex < 0 && tracks.length) setQueueIndex(0);
                 }}
                 onUpdateLocalTrack={(trackId, patch) => {
                   setLocalTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, ...patch } : t)));
@@ -790,7 +888,7 @@ export default function App() {
                 onPrev={handlePrev}
                 onNext={handleNext}
                 onSeek={handleSeek}
-                onToggleFavorite={() => toggleFavorite(currentTrack)}
+                onToggleFavorite={() => currentTrack && toggleFavorite(currentTrack)}
                 onToggleShuffle={() => setShuffle((v) => !v)}
                 onToggleRepeat={() => setRepeat((v) => !v)}
                 onToggleAutoplay={() => setAutoplayRadio((v) => !v)}
@@ -809,34 +907,44 @@ export default function App() {
                   setQueue((prev) => prev.filter((_, i) => i !== idx));
                   if (idx < queueIndex) setQueueIndex((q) => Math.max(0, q - 1));
                 }}
-                onRefillRadio={() => void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true)}
+                onRefillRadio={() =>
+                  currentTrack && void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true)
+                }
                 onOpenPlaylistPopover={(e) => {
+                  if (!currentTrack) return;
+                  hapticLight();
                   const rect = e.currentTarget.getBoundingClientRect();
                   setPlaylistPopoverPos((prev) =>
                     prev ? null : { x: Math.min(window.innerWidth - 286, rect.left), y: Math.max(16, rect.top - 180) },
                   );
                 }}
                 onOpenAppearance={() => {
+                  hapticLight();
                   setSettingsTab('appearance');
                   setSettingsOpen(true);
                 }}
+                onGoHome={() => setActiveView('discover')}
+                onGoSearch={() => setActiveView('search')}
               />
             )}
           </main>
         </div>
 
-        {/* PERSISTENT MINI PLAYER BAR — Hidden completely when Fullscreen Player is open;
-            entire bar is interactive to tap/click to open fullscreen player */}
-        {!isFullscreenPlayer && (
+        {/* MINI PLAYER BAR — Shown only when a song is loaded AND fullscreen player is closed */}
+        {currentTrack && !isFullscreenPlayer && (
           <footer
             className="mw-mini-player interactive"
             role="button"
             tabIndex={0}
             aria-label={`Open fullscreen player for ${currentTrack.title}`}
-            onClick={() => setActiveView('now-playing')}
+            onClick={() => {
+              hapticMedium();
+              setActiveView('now-playing');
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
+                hapticMedium();
                 setActiveView('now-playing');
               }
             }}
@@ -857,6 +965,7 @@ export default function App() {
                   style={{ width: 32, height: 32 }}
                   onClick={(e) => {
                     e.stopPropagation();
+                    hapticMedium();
                     handlePrev();
                   }}
                   aria-label="Previous"
@@ -868,6 +977,7 @@ export default function App() {
                   className="play-btn"
                   onClick={(e) => {
                     e.stopPropagation();
+                    hapticMedium();
                     togglePlay();
                   }}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -880,6 +990,7 @@ export default function App() {
                   style={{ width: 32, height: 32 }}
                   onClick={(e) => {
                     e.stopPropagation();
+                    hapticMedium();
                     handleNext();
                   }}
                   aria-label="Next"
@@ -890,7 +1001,7 @@ export default function App() {
               <NeonProgressLine
                 compact
                 currentTime={currentTime}
-                duration={currentTrack.duration || 200}
+                duration={currentTrack.duration || audioEngine.getDuration() || 1}
                 onSeek={handleSeek}
               />
             </div>
@@ -902,6 +1013,7 @@ export default function App() {
                 style={{ width: 32, height: 32 }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  hapticMedium();
                   toggleFavorite(currentTrack);
                 }}
                 aria-label="Favorite"
@@ -914,6 +1026,7 @@ export default function App() {
                 style={{ width: 32, height: 32 }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  hapticLight();
                   const rect = e.currentTarget.getBoundingClientRect();
                   setPlaylistPopoverPos((prev) =>
                     prev ? null : { x: Math.min(window.innerWidth - 286, rect.left - 180), y: rect.top - 180 },
@@ -942,14 +1055,17 @@ export default function App() {
           </footer>
         )}
 
-        {/* CLEANED MOBILE BOTTOM NAVIGATION BAR (4 essential tabs) */}
+        {/* MOBILE BOTTOM NAVIGATION BAR (4 essential tabs) */}
         <nav className="mw-bottom-dock" aria-label="Mobile Navigation">
           {MOBILE_NAV.map((item) => (
             <button
               key={item.id}
               type="button"
               className={`dock-nav-btn ${activeView === item.id ? 'active' : ''}`}
-              onClick={() => setActiveView(item.id)}
+              onClick={() => {
+                hapticLight();
+                setActiveView(item.id);
+              }}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -959,6 +1075,7 @@ export default function App() {
             type="button"
             className={`dock-nav-btn ${settingsOpen ? 'active' : ''}`}
             onClick={() => {
+              hapticLight();
               setSettingsTab('appearance');
               setSettingsOpen(true);
             }}
@@ -970,7 +1087,7 @@ export default function App() {
       </div>
 
       {/* Add-to-Playlist Popover */}
-      {playlistPopoverPos && (
+      {playlistPopoverPos && currentTrack && (
         <div
           className="mini-popover"
           style={{ left: Math.max(12, playlistPopoverPos.x), top: Math.max(12, playlistPopoverPos.y) }}
@@ -981,35 +1098,42 @@ export default function App() {
               Done
             </button>
           </div>
-          {playlists.map((pl) => {
-            const exists = pl.trackIds.includes(currentTrack.id);
-            return (
-              <button
-                key={pl.id}
-                type="button"
-                className={`chip ${exists ? 'active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-                onClick={() =>
-                  setPlaylists((prev) =>
-                    prev.map((p) =>
-                      p.id === pl.id
-                        ? {
-                            ...p,
-                            trackIds: exists
-                              ? p.trackIds.filter((id) => id !== currentTrack.id)
-                              : [...p.trackIds, currentTrack.id],
-                            updatedAt: new Date().toISOString(),
-                          }
-                        : p,
-                    ),
-                  )
-                }
-              >
-                <span>{pl.name}</span>
-                <span>{exists ? 'Added' : '+'}</span>
-              </button>
-            );
-          })}
+          {playlists.length === 0 ? (
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Create a playlist inside Library first.
+            </div>
+          ) : (
+            playlists.map((pl) => {
+              const exists = pl.trackIds.includes(currentTrack.id);
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  className={`chip ${exists ? 'active' : ''}`}
+                  style={{ justifyContent: 'space-between' }}
+                  onClick={() => {
+                    hapticDouble();
+                    setPlaylists((prev) =>
+                      prev.map((p) =>
+                        p.id === pl.id
+                          ? {
+                              ...p,
+                              trackIds: exists
+                                ? p.trackIds.filter((id) => id !== currentTrack.id)
+                                : [...p.trackIds, currentTrack.id],
+                              updatedAt: new Date().toISOString(),
+                            }
+                          : p,
+                      ),
+                    );
+                  }}
+                >
+                  <span>{pl.name}</span>
+                  <span>{exists ? 'Added' : '+'}</span>
+                </button>
+              );
+            })
+          )}
         </div>
       )}
 
@@ -1105,29 +1229,33 @@ export default function App() {
             ),
           )
         }
-        onSignInDemo={(mode, email) => {
-          if (mode === 'guest') {
-            setSession(createGuestSession());
-          } else {
-            setSession({
-              userId: `user-${Date.now()}`,
-              email: email || 'listener@opplayer.app',
-              displayName: mode === 'google' ? 'Google Music User' : 'opplayer Member',
-              mode: 'demo',
-              avatarColor: '#22d3ee',
-            });
+        onSessionChange={(nextSession) => {
+          setSession(nextSession);
+          if (nextSession.mode === 'supabase') {
+            void syncFromCloud(nextSession);
           }
+        }}
+        onSyncLibraryNow={() => {
+          if (session.mode === 'supabase') {
+            void syncFromCloud(session);
+            void syncRecentlyPlayedToCloud(session, recentlyPlayed);
+          }
+        }}
+        hapticsEnabled={hapticsEnabled}
+        onToggleHaptics={(enabled) => {
+          setHapticsEnabledState(enabled);
+          setHapticsEnabled(enabled);
         }}
         onTriggerErrorTest={() =>
           setActiveError({
             id: `err-${Date.now()}`,
             title: 'Upstream Provider Rate Limit',
             userMessage:
-              'Spotify Development Mode temporarily declined this request. opplayer automatically fell back to JioSaavn & local playback.',
+              'Spotify Development Mode temporarily declined this request. opplayer automatically fell back to JioSaavn.',
             code: 'SPOTIFY_DEV_LIMIT_403',
             timestamp: new Date().toLocaleTimeString(),
             technicalDetails: JSON.stringify(
-              { provider: 'spotify', status: 403, hint: 'Deprecated /recommendations endpoint is never called.' },
+              { provider: 'spotify', status: 403 },
               null,
               2,
             ),

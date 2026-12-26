@@ -468,6 +468,207 @@ button {
   text-align: center;
 }
 
+/* Home Tab: Last Played, Auto-Mixes, Skeletons & Empty States */
+.home-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-section-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.horizontal-scroll-row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.recent-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 224px;
+  max-width: 256px;
+  padding: 9px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  border: var(--border-width) var(--border-style) var(--border-color);
+  backdrop-filter: blur(var(--backdrop-blur));
+  box-shadow: var(--shadow-button);
+  text-align: left;
+  flex-shrink: 0;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.recent-card:hover,
+.recent-card.active {
+  border-color: var(--bg-accent);
+  transform: translateY(-2px);
+}
+.recent-card img {
+  width: 52px;
+  height: 52px;
+  border-radius: calc(var(--radius-button) * 0.8);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.recent-card-text {
+  min-width: 0;
+}
+.recent-card-text strong {
+  display: block;
+  font-size: 0.86rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recent-card-text span {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.mix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--radius-card);
+  border: var(--border-width) var(--border-style) var(--border-color);
+  backdrop-filter: blur(var(--backdrop-blur));
+  box-shadow: var(--shadow-button);
+  text-align: left;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+.mix-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--bg-accent);
+}
+.mix-card strong {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+}
+.mix-card span {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.mix-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.mix-art-stack {
+  display: flex;
+  align-items: center;
+}
+.mix-art-stack img {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid var(--bg-base);
+  margin-left: -10px;
+}
+.mix-art-stack img:first-child {
+  margin-left: 0;
+}
+
+.mix-play-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--bg-accent), var(--bg-accent-2));
+  color: var(--accent-contrast);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.empty-state-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+.empty-state-card p {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* Loading Skeletons */
+.skeleton-card {
+  pointer-events: none;
+}
+.skeleton-block {
+  border-radius: 12px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text-primary) 7%, transparent) 25%,
+    color-mix(in srgb, var(--text-primary) 16%, transparent) 50%,
+    color-mix(in srgb, var(--text-primary) 7%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-art {
+  width: 100%;
+  aspect-ratio: 1;
+}
+.skeleton-line {
+  height: 14px;
+  width: 82%;
+}
+.skeleton-line.short {
+  height: 11px;
+  width: 54%;
+}
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Account Profile Card */
+.account-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-button);
+  background: color-mix(in srgb, var(--bg-base) 38%, transparent);
+  border: 1px solid var(--border-color);
+}
+.account-avatar-img,
+.account-avatar-fallback {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  color: #061018;
+}
+
 .np-queue-list {
   display: flex;
   flex-direction: column;

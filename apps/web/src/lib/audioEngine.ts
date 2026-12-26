@@ -1,6 +1,7 @@
 import type { CrossfadeSettings, EqualizerSettings, Track, VibrationIntensity } from '@have-n/shared';
 import { EQ_BAND_FREQS, EQ_BAND_TYPES } from '../data/catalog';
 import { normalizeStreamUrl } from './api';
+import { isHapticsEnabled } from './haptics';
 
 export interface AudioFrameStats {
   bass: number; // 0..1
@@ -8,47 +9,8 @@ export interface AudioFrameStats {
   high: number; // 0..1
   isBeatHit: boolean;
   vibrationTriggered: boolean;
-  bars: number[]; // normalized mini spectrum for waveform display
+  bars: number[];
 }
-
-const CHORD_SETS: Record<string, number[][]> = {
-  heavenly: [
-    [174.61, 220.0, 261.63, 329.63],
-    [146.83, 174.61, 220.0, 261.63],
-    [130.81, 164.81, 196.0, 246.94],
-    [196.0, 246.94, 293.66, 349.23],
-  ],
-  tollywood: [
-    [146.83, 220.0, 261.63, 349.23],
-    [116.54, 174.61, 220.0, 293.66],
-    [130.81, 196.0, 261.63, 329.63],
-    [110.0, 164.81, 220.0, 277.18],
-  ],
-  lofi: [
-    [130.81, 164.81, 196.0, 246.94],
-    [110.0, 146.83, 174.61, 220.0],
-    [146.83, 174.61, 220.0, 261.63],
-    [98.0, 146.83, 196.0, 246.94],
-  ],
-  midnight: [
-    [110.0, 164.81, 196.0, 246.94],
-    [146.83, 174.61, 220.0, 261.63],
-    [130.81, 196.0, 246.94, 329.63],
-    [123.47, 164.81, 196.0, 246.94],
-  ],
-  synthwave: [
-    [82.41, 123.47, 164.81, 246.94],
-    [98.0, 146.83, 196.0, 246.94],
-    [65.41, 98.0, 130.81, 196.0],
-    [73.42, 110.0, 146.83, 220.0],
-  ],
-  acoustic: [
-    [196.0, 246.94, 293.66, 392.0],
-    [164.81, 196.0, 246.94, 329.63],
-    [130.81, 164.81, 196.0, 261.63],
-    [146.83, 185.0, 220.0, 293.66],
-  ],
-};
 
 const EMPTY_BARS = new Array(24).fill(0.08);
 
@@ -63,11 +25,6 @@ class OpplayerAudioEngine {
 
   private currentTrack: Track | null = null;
   private isPlaying = false;
-  private usingSynth = true;
-  private synthTimeOffset = 0;
-  private synthStartedAt = 0;
-  private synthStepTimer: number | null = null;
-  private synthStep = 0;
   private volume = 0.78;
   private lastVibrateMs = 0;
   private onPlaybackError: ((track: Track, reason: string) => void) | null = null;
@@ -84,7 +41,7 @@ class OpplayerAudioEngine {
 
   /**
    * Single shared AudioContext pipeline:
-   * MediaElementSource (crossOrigin="anonymous") / Synth
+   * MediaElementSource (crossOrigin="anonymous")
    *   → 5-band BiquadFilterNode chain (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz)
    *   → AnalyserNode (fftSize: 256)
    *   → masterGain
@@ -105,7 +62,6 @@ class OpplayerAudioEngine {
       this.analyser.smoothingTimeConstant = 0.74;
       this.dataArray = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
-      // 5-band BiquadFilterNode chain
       this.eqFilters = EQ_BAND_FREQS.map((freq, idx) => {
         const filter = this.ctx!.createBiquadFilter();
         filter.type = EQ_BAND_TYPES[idx] ?? 'peaking';
@@ -139,7 +95,6 @@ class OpplayerAudioEngine {
   private getMediaElement(): HTMLAudioElement {
     if (!this.mediaEl) {
       const el = document.createElement('audio');
-      // Must be set BEFORE assigning src for Web Audio API CORS compatibility
       el.crossOrigin = 'anonymous';
       el.preload = 'auto';
       this.mediaEl = el;
@@ -155,7 +110,7 @@ class OpplayerAudioEngine {
         this.mediaSource = ctx.createMediaElementSource(el);
         this.mediaSource.connect(this.eqFilters[0]);
       } catch {
-        // Already attached in rare HMR edge case
+        // Already attached
       }
     }
   }
@@ -198,23 +153,16 @@ class OpplayerAudioEngine {
     this.masterGain.gain.linearRampToValueAtTime(Math.max(0.001, this.volume), now + dur);
   }
 
-  /**
-   * Immediately updates a single BiquadFilterNode gain in real time.
-   */
   public setBandGain(index: number, gainDb: number) {
     const clamped = Math.max(-12, Math.min(12, gainDb));
     const nextBands = [...this.eqSettings.bands];
     nextBands[index] = clamped;
     this.eqSettings = { ...this.eqSettings, bands: nextBands };
-
     if (this.eqFilters[index]) {
       this.eqFilters[index].gain.value = this.eqSettings.enabled ? clamped : 0;
     }
   }
 
-  /**
-   * Applies full equalizer preset / toggle immediately to every BiquadFilterNode.
-   */
   public applyEqualizer(eq: EqualizerSettings) {
     const normalizedBands = EQ_BAND_FREQS.map((_, i) => eq.bands[i] ?? 0);
     this.eqSettings = { ...eq, bands: normalizedBands };
@@ -233,6 +181,7 @@ class OpplayerAudioEngine {
       clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
     }
+
     const hadTrackPlaying = this.isPlaying && this.currentTrack !== null;
     const shouldFade =
       hadTrackPlaying &&
@@ -259,191 +208,99 @@ class OpplayerAudioEngine {
   }
 
   private loadTrackImmediate(track: Track, autoPlay: boolean, fadeIn: boolean) {
-    this.stopSynthLoop();
     this.currentTrack = track;
-    this.synthTimeOffset = 0;
-
     const resolvedUrl = normalizeStreamUrl(track.streamUrl);
+    const el = this.getMediaElement();
 
-    if (resolvedUrl) {
-      // Real audio stream (online proxy URL or local blob URL)
-      this.usingSynth = false;
-      const el = this.getMediaElement();
-      el.pause();
-      el.crossOrigin = 'anonymous';
-      if (el.src !== resolvedUrl) {
-        el.src = resolvedUrl;
-      }
-      el.load();
-      el.currentTime = 0;
-
-      if (autoPlay) {
-        this.attachMediaElementToGraph();
-        this.resumeOnUserGesture();
-        if (fadeIn) this.applyFadeIn();
-        this.isPlaying = true;
-        void el.play().catch((err: unknown) => {
-          this.isPlaying = false;
-          const msg = err instanceof Error ? err.message : 'Unable to play stream';
-          this.onPlaybackError?.(track, msg);
-        });
-      } else {
-        this.isPlaying = false;
-      }
-      return;
-    }
-
-    if (track.isDemoSynth) {
-      // Built-in demo synth ONLY when explicitly marked as a demo track
-      this.usingSynth = true;
-      const el = this.getMediaElement();
+    if (!resolvedUrl) {
       el.pause();
       el.removeAttribute('src');
       el.load();
+      this.isPlaying = false;
       if (autoPlay) {
-        this.play();
-        if (fadeIn) this.applyFadeIn();
-      } else {
-        this.isPlaying = false;
+        this.onPlaybackError?.(track, 'No playable audio stream URL returned for this track.');
       }
       return;
     }
 
-    // Real track with no streamUrl available — do NOT silently swap to demo music!
-    this.usingSynth = false;
+    el.pause();
+    el.crossOrigin = 'anonymous';
+    if (el.src !== resolvedUrl) {
+      el.src = resolvedUrl;
+    }
+    el.load();
+    el.currentTime = 0;
+
+    if (autoPlay) {
+      this.attachMediaElementToGraph();
+      this.resumeOnUserGesture();
+      if (fadeIn) this.applyFadeIn();
+      this.isPlaying = true;
+      void el.play().catch((err: unknown) => {
+        this.isPlaying = false;
+        const msg = err instanceof Error ? err.message : 'Unable to play stream';
+        this.onPlaybackError?.(track, msg);
+      });
+    } else {
+      this.isPlaying = false;
+    }
+  }
+
+  public stopAndReset() {
+    if (this.crossfadeTimer !== null) {
+      clearTimeout(this.crossfadeTimer);
+      this.crossfadeTimer = null;
+    }
     const el = this.getMediaElement();
     el.pause();
     el.removeAttribute('src');
     el.load();
+    this.currentTrack = null;
     this.isPlaying = false;
-    if (autoPlay) {
-      this.onPlaybackError?.(track, 'No playable audio stream URL returned for this track.');
-    }
   }
 
   public play() {
-    if (!this.currentTrack) return;
+    if (!this.currentTrack || !this.currentTrack.streamUrl) return;
     this.resumeOnUserGesture();
+    this.attachMediaElementToGraph();
     this.isPlaying = true;
-    if (this.usingSynth) {
-      this.synthStartedAt = performance.now();
-      this.startSynthLoop();
-    } else {
-      this.attachMediaElementToGraph();
-      void this.getMediaElement().play().catch(() => undefined);
-    }
+    void this.getMediaElement().play().catch((err: unknown) => {
+      this.isPlaying = false;
+      if (this.currentTrack) {
+        this.onPlaybackError?.(
+          this.currentTrack,
+          err instanceof Error ? err.message : 'Unable to resume stream',
+        );
+      }
+    });
   }
 
   public pause() {
     if (!this.isPlaying) return;
-    if (this.usingSynth) {
-      this.synthTimeOffset = this.getCurrentTime();
-      this.stopSynthLoop();
-    } else {
-      this.getMediaElement().pause();
-    }
+    this.getMediaElement().pause();
     this.isPlaying = false;
   }
 
   public seek(sec: number) {
     if (!this.currentTrack) return;
-    const clamped = Math.max(0, Math.min(this.currentTrack.duration || 200, sec));
-    if (this.usingSynth) {
-      this.synthTimeOffset = clamped;
-      this.synthStartedAt = performance.now();
-    } else {
-      this.getMediaElement().currentTime = clamped;
-    }
+    const dur = this.getDuration() || this.currentTrack.duration || 0;
+    const clamped = Math.max(0, dur > 0 ? Math.min(dur, sec) : sec);
+    this.getMediaElement().currentTime = clamped;
   }
 
   public getCurrentTime(): number {
     if (!this.currentTrack) return 0;
-    if (this.usingSynth) {
-      if (!this.isPlaying) return this.synthTimeOffset;
-      return this.synthTimeOffset + (performance.now() - this.synthStartedAt) / 1000;
-    }
     return this.getMediaElement().currentTime || 0;
   }
 
+  public getDuration(): number {
+    const elDur = this.getMediaElement().duration;
+    if (Number.isFinite(elDur) && elDur > 0) return elDur;
+    return this.currentTrack?.duration || 0;
+  }
+
   public getIsPlaying(): boolean {
-    return this.isPlaying;
-  }
-
-  private startSynthLoop() {
-    this.stopSynthLoop();
-    if (!this.currentTrack) return;
-    const bpm = this.currentTrack.bpm ?? 102;
-    const stepMs = Math.round((60 / bpm) * 500);
-    this.triggerSynthStep();
-    this.synthStepTimer = window.setInterval(() => this.triggerSynthStep(), stepMs);
-  }
-
-  private stopSynthLoop() {
-    if (this.synthStepTimer !== null) {
-      clearInterval(this.synthStepTimer);
-      this.synthStepTimer = null;
-    }
-  }
-
-  private triggerSynthStep() {
-    if (!this.isPlaying || !this.ctx || !this.eqFilters.length || !this.currentTrack) return;
-    const now = this.ctx.currentTime;
-    const preset = this.currentTrack.synthPreset ?? 'heavenly';
-    const chords = CHORD_SETS[preset] ?? CHORD_SETS.heavenly;
-    const bar = Math.floor(this.synthStep / 8) % chords.length;
-    const beatInBar = this.synthStep % 8;
-    const chord = chords[bar];
-    const dest = this.eqFilters[0];
-
-    // Kick drum on 60Hz sub (makes 60Hz EQ slider unmistakably audible!)
-    if (beatInBar === 0 || beatInBar === 4 || (preset === 'synthwave' && beatInBar === 6)) {
-      const kickOsc = this.ctx.createOscillator();
-      const kickGain = this.ctx.createGain();
-      kickOsc.type = 'sine';
-      kickOsc.frequency.setValueAtTime(124, now);
-      kickOsc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
-      kickGain.gain.setValueAtTime(0.4, now);
-      kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-      kickOsc.connect(kickGain).connect(dest);
-      kickOsc.start(now);
-      kickOsc.stop(now + 0.36);
-    }
-
-    // Pad chord spanning 230Hz - 910Hz mids
-    if (beatInBar === 0) {
-      chord.forEach((freq, i) => {
-        const osc = this.ctx!.createOscillator();
-        const filter = this.ctx!.createBiquadFilter();
-        const g = this.ctx!.createGain();
-        osc.type = i % 2 === 0 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freq, now);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(preset === 'lofi' ? 1100 : 2200, now);
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(0.055, now + 0.28);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 2.3);
-        osc.connect(filter).connect(g).connect(dest);
-        osc.start(now);
-        osc.stop(now + 2.4);
-      });
-    }
-
-    // Sparkle pluck / hi-hat shimmer covering 3.6kHz - 14kHz
-    if (beatInBar % 2 === 1 || preset === 'tollywood') {
-      const noteFreq = chord[this.synthStep % chord.length] * (beatInBar > 4 ? 4 : 2);
-      const pluck = this.ctx.createOscillator();
-      const pg = this.ctx.createGain();
-      pluck.type = preset === 'acoustic' ? 'triangle' : 'sine';
-      pluck.frequency.setValueAtTime(noteFreq, now);
-      pg.gain.setValueAtTime(0.001, now);
-      pg.gain.linearRampToValueAtTime(0.042, now + 0.015);
-      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-      pluck.connect(pg).connect(dest);
-      pluck.start(now);
-      pluck.stop(now + 0.42);
-    }
-
-    this.synthStep += 1;
+    return this.isPlaying && !this.getMediaElement().paused;
   }
 
   public sampleFrequencies(vibration: VibrationIntensity): AudioFrameStats {
@@ -486,6 +343,7 @@ class OpplayerAudioEngine {
     let vibrationTriggered = false;
 
     if (
+      isHapticsEnabled() &&
       vibration !== 'off' &&
       !document.hidden &&
       typeof navigator !== 'undefined' &&

@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Captions,
+  Compass,
+  Disc3,
   Heart,
   ListMusic,
   ListPlus,
@@ -11,6 +13,7 @@ import {
   Play,
   Radio,
   Repeat,
+  Search,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -19,13 +22,14 @@ import {
 } from 'lucide-react';
 import type { LyricsResponse, PlayerStyle, Track } from '@have-n/shared';
 import type { AudioFrameStats } from '../lib/audioEngine';
+import { hapticLight, hapticMedium } from '../lib/haptics';
 import { formatTime } from '../lib/storage';
 import { LyricsPanel } from './LyricsPanel';
 import { NeonProgressLine } from './NeonProgressLine';
 
 interface Props {
   styleMode: PlayerStyle;
-  track: Track;
+  track: Track | null;
   queue: Track[];
   queueIndex: number;
   isPlaying: boolean;
@@ -54,6 +58,8 @@ interface Props {
   onRefillRadio: () => void;
   onOpenPlaylistPopover: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenAppearance: () => void;
+  onGoHome: () => void;
+  onGoSearch: () => void;
 }
 
 const STYLE_LABELS: Record<PlayerStyle, string> = {
@@ -102,6 +108,44 @@ export function NowPlayingView(props: Props) {
     return current;
   }, [lyrics, currentTime]);
 
+  if (!track) {
+    return (
+      <section className="np-shell">
+        <div className="panel-card empty-state-card" style={{ minHeight: '56vh', justifyContent: 'center', flexDirection: 'column', textAlign: 'center', gap: 14 }}>
+          <Disc3 size={48} color="var(--bg-accent)" />
+          <div>
+            <h2 style={{ margin: '0 0 6px', fontFamily: 'var(--font-display)' }}>Nothing Playing Yet</h2>
+            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+              Choose a song from Home or Search to launch the fullscreen player.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="pill-btn accent"
+              onClick={() => {
+                hapticLight();
+                props.onGoHome();
+              }}
+            >
+              <Compass size={15} /> Go to Home
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => {
+                hapticLight();
+                props.onGoSearch();
+              }}
+            >
+              <Search size={15} /> Search Music
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   const SingleLineCaption = !captionsExpanded ? (
     <button
       type="button"
@@ -126,7 +170,10 @@ export function NowPlayingView(props: Props) {
         <button
           type="button"
           className={`icon-btn ${isFav ? 'active' : ''}`}
-          onClick={props.onToggleFavorite}
+          onClick={() => {
+            hapticMedium();
+            props.onToggleFavorite();
+          }}
           aria-label="Favorite"
           title="Favorite"
         >
@@ -135,19 +182,34 @@ export function NowPlayingView(props: Props) {
         <button
           type="button"
           className={`icon-btn ${shuffle ? 'active' : ''}`}
-          onClick={props.onToggleShuffle}
+          onClick={() => {
+            hapticLight();
+            props.onToggleShuffle();
+          }}
           aria-label="Shuffle"
           title="Shuffle"
         >
           <Shuffle size={16} />
         </button>
-        <button type="button" className="icon-btn" onClick={props.onPrev} aria-label="Previous" title="Previous">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => {
+            hapticMedium();
+            props.onPrev();
+          }}
+          aria-label="Previous"
+          title="Previous"
+        >
           <SkipBack size={20} />
         </button>
         <button
           type="button"
           className="play-btn large"
-          onClick={props.onTogglePlay}
+          onClick={() => {
+            hapticMedium();
+            props.onTogglePlay();
+          }}
           aria-label={isPlaying ? 'Pause' : 'Play'}
           title={isPlaying ? 'Pause' : 'Play'}
         >
@@ -157,13 +219,25 @@ export function NowPlayingView(props: Props) {
             <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />
           )}
         </button>
-        <button type="button" className="icon-btn" onClick={props.onNext} aria-label="Next" title="Next">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => {
+            hapticMedium();
+            props.onNext();
+          }}
+          aria-label="Next"
+          title="Next"
+        >
           <SkipForward size={20} />
         </button>
         <button
           type="button"
           className={`icon-btn ${repeat ? 'active' : ''}`}
-          onClick={props.onToggleRepeat}
+          onClick={() => {
+            hapticLight();
+            props.onToggleRepeat();
+          }}
           aria-label="Repeat"
           title="Repeat"
         >
@@ -172,7 +246,10 @@ export function NowPlayingView(props: Props) {
         <button
           type="button"
           className={`icon-btn ${captionsExpanded ? 'active' : ''}`}
-          onClick={() => setCaptionsExpanded((v) => !v)}
+          onClick={() => {
+            hapticLight();
+            setCaptionsExpanded((v) => !v);
+          }}
           aria-label={captionsExpanded ? 'Collapse lyrics' : 'Expand full synced lyrics'}
           aria-pressed={captionsExpanded}
           title={captionsExpanded ? 'Captions: Full Lyrics (ON)' : 'Captions: Single Line (OFF)'}
@@ -182,7 +259,10 @@ export function NowPlayingView(props: Props) {
         <button
           type="button"
           className={`icon-btn ${queueOpen ? 'active' : ''}`}
-          onClick={() => setQueueOpen((v) => !v)}
+          onClick={() => {
+            hapticLight();
+            setQueueOpen((v) => !v);
+          }}
           aria-label="Toggle Queue"
           aria-expanded={queueOpen}
           title="Queue"

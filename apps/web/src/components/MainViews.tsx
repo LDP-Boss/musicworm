@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Clock,
+  Disc3,
   Download,
   FolderOpen,
   Heart,
@@ -10,6 +12,7 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Send,
   Sparkles,
@@ -27,118 +30,357 @@ import type {
   Track,
   TrackSource,
 } from '@have-n/shared';
-import { DEMO_TRACKS } from '../data/catalog';
-import { fixLocalMetadata, searchTracks } from '../lib/api';
+import { fetchYouTubeMusic, fixLocalMetadata, searchTracks } from '../lib/api';
+import { hapticDouble, hapticLight, hapticMedium } from '../lib/haptics';
 import { formatTime } from '../lib/storage';
 
+interface AutoMix {
+  id: string;
+  title: string;
+  subtitle: string;
+  tracks: Track[];
+  gradient: string;
+}
+
 /* ==========================================================================
-   DISCOVER / HOME VIEW
+   DISCOVER / HOME VIEW (Last Played, Relevant Songs, Auto-Mixed Playlists)
    ========================================================================== */
 export function DiscoverView({
   currentTrack,
+  recentlyPlayed,
   favorites,
   onPlayTrack,
+  onPlayMix,
   onToggleFavorite,
   onEnqueueDownload,
+  onGoSearch,
 }: {
   currentTrack: Track | null;
+  recentlyPlayed: Track[];
   favorites: Track[];
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
+  onPlayMix: (tracks: Track[], title: string) => void;
   onToggleFavorite: (t: Track) => void;
   onEnqueueDownload: (t: Track, q: AudioQuality) => void;
+  onGoSearch: () => void;
 }) {
-  const [filter, setFilter] = useState<'all' | 'Telugu' | 'English' | 'Hindi' | 'Instrumental'>('all');
+  const [recommended, setRecommended] = useState<Track[]>([]);
+  const [trending, setTrending] = useState<Track[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const teluguTracks = DEMO_TRACKS.filter((t) => t.language === 'Telugu');
-  const filtered = filter === 'all' ? DEMO_TRACKS : DEMO_TRACKS.filter((t) => t.language === filter);
-  const hero = teluguTracks[0] ?? DEMO_TRACKS[0];
+  const seedQuery = useMemo(() => {
+    const latest = recentlyPlayed[0];
+    if (latest) return `${latest.artist.split(',')[0].trim()} ${latest.language || ''}`.trim();
+    return 'Telugu trending hits';
+  }, [recentlyPlayed]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg(null);
+
+    Promise.all([
+      searchTracks(seedQuery, { limit: 12 }),
+      fetchYouTubeMusic('trending telugu music 2026', 8),
+    ])
+      .then(([recRes, ytRes]) => {
+        if (cancelled) return;
+        const recentIds = new Set(recentlyPlayed.map((t) => t.id));
+        const recFiltered = recRes.results.filter((t) => !recentIds.has(t.id));
+        setRecommended(recFiltered.length ? recFiltered : recRes.results);
+        setTrending(ytRes);
+        if (!recRes.results.length && !ytRes.length && recRes.warnings.length) {
+          setErrorMsg(recRes.warnings[0]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setErrorMsg('Could not load recommendations right now.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [seedQuery, refreshTick]);
+
+  const autoMixes = useMemo<AutoMix[]>(() => {
+    const dedupe = (list: Track[]) => {
+      const seen = new Set<string>();
+      return list.filter((t) => {
+        if (seen.has(t.id)) return false;
+        seen.add(t.id);
+        return true;
+      });
+    };
+
+    const mixes: AutoMix[] = [];
+    const dailyPool = dedupe([...recentlyPlayed.slice(0, 4), ...recommended.slice(0, 8)]);
+    if (dailyPool.length) {
+      mixes.push({
+        id: 'mix-daily',
+        title: 'Daily Mix',
+        subtitle: `${dailyPool.length} tracks · Tailored to your listening`,
+        tracks: dailyPool,
+        gradient: 'linear-gradient(135deg, rgba(34,211,238,0.34), rgba(99,102,241,0.28))',
+      });
+    }
+    if (recentlyPlayed.length) {
+      const vibes = dedupe([...recentlyPlayed, ...favorites]);
+      mixes.push({
+        id: 'mix-recent',
+        title: 'Recent Vibes',
+        subtitle: `${vibes.length} tracks · From your history & likes`,
+        tracks: vibes.slice(0, 12),
+        gradient: 'linear-gradient(135deg, rgba(244,114,182,0.34), rgba(168,85,247,0.28))',
+      });
+    }
+    const trendingPool = dedupe([...trending, ...recommended.slice(0, 6)]);
+    if (trendingPool.length) {
+      mixes.push({
+        id: 'mix-trending',
+        title: 'Trending Now',
+        subtitle: `${trendingPool.length} tracks · Popular right now`,
+        tracks: trendingPool.slice(0, 12),
+        gradient: 'linear-gradient(135deg, rgba(251,191,36,0.32), rgba(249,115,22,0.28))',
+      });
+    }
+    const lateNightPool = dedupe([...favorites, ...recommended].slice(0, 10));
+    if (lateNightPool.length >= 2) {
+      mixes.push({
+        id: 'mix-late-night',
+        title: 'Late Night Mix',
+        subtitle: `${lateNightPool.length} tracks · Smooth evening flow`,
+        tracks: lateNightPool,
+        gradient: 'linear-gradient(135deg, rgba(16,185,129,0.32), rgba(14,165,233,0.28))',
+      });
+    }
+    return mixes;
+  }, [recentlyPlayed, recommended, trending, favorites]);
+
+  const skeletonCards = Array.from({ length: 6 }, (_, i) => (
+    <div key={`skel-${i}`} className="media-card skeleton-card" aria-hidden="true">
+      <div className="skeleton-block skeleton-art" />
+      <div className="skeleton-block skeleton-line" />
+      <div className="skeleton-block skeleton-line short" />
+    </div>
+  ));
 
   return (
     <div className="page-view">
-      <div className="discover-hero">
-        <div className="discover-hero-text">
-          <span className="badge">
-            <Sparkles size={11} /> Trending Telugu &amp; Global
-          </span>
-          <h1>{hero.title}</h1>
-          <p>{hero.artist} · {hero.album}</p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14 }}>
-            <button type="button" className="pill-btn accent" onClick={() => onPlayTrack(hero, true)}>
-              <Play size={15} fill="currentColor" /> Play &amp; Start Radio
-            </button>
-            <button type="button" className="pill-btn" onClick={() => onToggleFavorite(hero)}>
-              <Heart
-                size={15}
-                fill={favorites.some((f) => f.id === hero.id) ? '#fb7185' : 'none'}
-                color={favorites.some((f) => f.id === hero.id) ? '#fb7185' : 'currentColor'}
-              />
-              Save
-            </button>
-          </div>
-        </div>
-        <img className="discover-hero-art" src={hero.artworkUrl} alt={hero.title} />
-      </div>
-
+      {/* Header Row */}
       <div className="section-head">
-        <h2>Discover Atmosphere</h2>
+        <div>
+          <h2 style={{ fontSize: '1.55rem' }}>Home</h2>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+            {recentlyPlayed.length
+              ? `Inspired by ${recentlyPlayed[0].artist}`
+              : 'Fresh picks & trending tracks'}
+          </span>
+        </div>
         <div className="chip-grid">
-          {(['all', 'Telugu', 'English', 'Hindi', 'Instrumental'] as const).map((lang) => (
-            <button
-              key={lang}
-              type="button"
-              className={`chip ${filter === lang ? 'active' : ''}`}
-              onClick={() => setFilter(lang)}
-            >
-              {lang === 'all' ? 'All' : lang}
-            </button>
-          ))}
+          <button
+            type="button"
+            className="chip"
+            onClick={() => {
+              hapticLight();
+              setRefreshTick((n) => n + 1);
+            }}
+          >
+            <RefreshCw size={12} /> Refresh
+          </button>
+          <button
+            type="button"
+            className="pill-btn accent"
+            style={{ height: 34, fontSize: '0.78rem' }}
+            onClick={() => {
+              hapticLight();
+              onGoSearch();
+            }}
+          >
+            <Search size={14} /> Search
+          </button>
         </div>
       </div>
 
-      <div className="media-grid">
-        {filtered.map((t) => {
-          const isCurrent = currentTrack?.id === t.id;
-          const isFav = favorites.some((f) => f.id === t.id);
-          return (
-            <article key={t.id} className={`media-card ${isCurrent ? 'active' : ''}`}>
-              <div className="media-card-art-wrap" onClick={() => onPlayTrack(t, true)}>
-                <img src={t.artworkUrl} alt={t.title} />
-                <span className="source-badge">{t.source}</span>
-                <button type="button" className="media-play-fab" aria-label={`Play ${t.title}`}>
-                  <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+      {/* 1. Last Played / Recently Played */}
+      <section className="home-section">
+        <div className="section-head">
+          <h3 className="home-section-title">
+            <Clock size={16} /> Last Played
+          </h3>
+        </div>
+        {recentlyPlayed.length === 0 ? (
+          <div className="panel-card empty-state-card">
+            <Disc3 size={24} color="var(--bg-accent)" />
+            <div>
+              <strong>No listening history yet</strong>
+              <p>Play any song from Search or Recommended below and it will appear right here.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="horizontal-scroll-row">
+            {recentlyPlayed.slice(0, 12).map((t) => {
+              const isCurrent = currentTrack?.id === t.id;
+              return (
+                <button
+                  key={`rp-${t.id}`}
+                  type="button"
+                  className={`recent-card ${isCurrent ? 'active' : ''}`}
+                  onClick={() => {
+                    hapticLight();
+                    onPlayTrack(t, true);
+                  }}
+                >
+                  <img src={t.artworkUrl} alt={t.title} />
+                  <div className="recent-card-text">
+                    <strong>{t.title}</strong>
+                    <span>{t.artist}</span>
+                  </div>
                 </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 2. Auto-Mixed Playlists */}
+      <section className="home-section">
+        <div className="section-head">
+          <h3 className="home-section-title">
+            <Sparkles size={16} /> Made For You · Auto-Mixes
+          </h3>
+        </div>
+        {loading && autoMixes.length === 0 ? (
+          <div className="mix-grid">
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={`mix-skel-${i}`} className="mix-card skeleton-card">
+                <div className="skeleton-block skeleton-line" />
+                <div className="skeleton-block skeleton-line short" />
               </div>
-              <div className="media-card-meta">
-                <strong title={t.title}>{t.title}</strong>
-                <span title={t.artist}>{t.artist}</span>
-              </div>
-              <div className="media-card-actions">
-                <span className="badge muted">{t.language || t.genre}</span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 28, height: 28 }}
-                    onClick={() => onToggleFavorite(t)}
-                    title="Favorite"
-                  >
-                    <Heart size={13} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 28, height: 28 }}
-                    onClick={() => onEnqueueDownload(t, '320kbps')}
-                    title="Download"
-                  >
-                    <Download size={13} />
-                  </button>
+            ))}
+          </div>
+        ) : autoMixes.length === 0 ? (
+          <div className="panel-card empty-state-card">
+            <p style={{ margin: 0 }}>Start playing or search songs to build your personalized mixes.</p>
+          </div>
+        ) : (
+          <div className="mix-grid">
+            {autoMixes.map((mix) => (
+              <button
+                key={mix.id}
+                type="button"
+                className="mix-card"
+                style={{ background: mix.gradient }}
+                onClick={() => {
+                  hapticDouble();
+                  onPlayMix(mix.tracks, mix.title);
+                }}
+              >
+                <div className="mix-card-top">
+                  <div className="mix-art-stack">
+                    {mix.tracks.slice(0, 3).map((tr) => (
+                      <img key={tr.id} src={tr.artworkUrl} alt="" />
+                    ))}
+                  </div>
+                  <span className="mix-play-icon">
+                    <Play size={16} fill="currentColor" style={{ marginLeft: 2 }} />
+                  </span>
                 </div>
-              </div>
-            </article>
-          );
-        })}
-      </div>
+                <strong>{mix.title}</strong>
+                <span>{mix.subtitle}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Relevant / Recommended Songs */}
+      <section className="home-section">
+        <div className="section-head">
+          <h3 className="home-section-title">
+            <Radio size={16} /> {recentlyPlayed.length ? 'Recommended For You' : 'Trending Songs'}
+          </h3>
+        </div>
+
+        {errorMsg && (
+          <div className="panel-card" style={{ fontSize: '0.82rem', color: 'var(--bg-accent)' }}>
+            {errorMsg}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="media-grid">{skeletonCards}</div>
+        ) : recommended.length === 0 && trending.length === 0 ? (
+          <div className="panel-card empty-state-card">
+            <Search size={22} color="var(--text-muted)" />
+            <div>
+              <strong>No recommendations loaded yet</strong>
+              <p>Check your connection or use Search to stream any song directly.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="media-grid">
+            {(recommended.length ? recommended : trending).map((t) => {
+              const isCurrent = currentTrack?.id === t.id;
+              const isFav = favorites.some((f) => f.id === t.id);
+              return (
+                <article key={t.id} className={`media-card ${isCurrent ? 'active' : ''}`}>
+                  <div
+                    className="media-card-art-wrap"
+                    onClick={() => {
+                      hapticLight();
+                      onPlayTrack(t, true);
+                    }}
+                  >
+                    <img src={t.artworkUrl} alt={t.title} />
+                    <span className="source-badge">{t.source}</span>
+                    <button type="button" className="media-play-fab" aria-label={`Play ${t.title}`}>
+                      <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+                    </button>
+                  </div>
+                  <div className="media-card-meta">
+                    <strong title={t.title}>{t.title}</strong>
+                    <span title={t.artist}>{t.artist}</span>
+                  </div>
+                  <div className="media-card-actions">
+                    <span className="badge muted">{t.language || t.genre || t.source}</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        onClick={() => {
+                          hapticMedium();
+                          onToggleFavorite(t);
+                        }}
+                        title="Favorite"
+                      >
+                        <Heart size={13} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        onClick={() => {
+                          hapticDouble();
+                          onEnqueueDownload(t, '320kbps');
+                        }}
+                        title="Download"
+                      >
+                        <Download size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -178,7 +420,7 @@ export function SearchView({
 }) {
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | TrackSource>('all');
-  const [results, setResults] = useState<Track[]>(DEMO_TRACKS);
+  const [results, setResults] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
 
@@ -259,6 +501,7 @@ export function SearchView({
   const visible = sourceFilter === 'all' ? results : results.filter((t) => t.source === sourceFilter);
 
   const handleSelectSuggestion = (track: Track) => {
+    hapticLight();
     setQuery(track.title);
     setSuggestOpen(false);
     setActiveSuggestIdx(-1);
@@ -417,7 +660,11 @@ export function SearchView({
           <span className="badge ok">Click Play → Auto-Radio</span>
         </h3>
         <div className="track-list-stack">
-          {visible.map((t) => {
+          {visible.length === 0 ? (
+            <div style={{ padding: '20px 8px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+              {loading ? 'Searching live catalogs...' : 'Type a song, artist, or album above to search real tracks.'}
+            </div>
+          ) : visible.map((t) => {
             const isFav = favorites.some((f) => f.id === t.id);
             return (
               <div key={t.id} className="track-row">

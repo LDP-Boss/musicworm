@@ -41,13 +41,23 @@ import { THEMES } from '../data/themes';
 import { EQ_BAND_LABELS, EQ_PRESETS } from '../data/catalog';
 import { checkApiHealth } from '../lib/api';
 import { audioEngine } from '../lib/audioEngine';
+import { hapticDouble, hapticLight } from '../lib/haptics';
 import {
   clearWallpaperBlobs,
   estimateStorageUsage,
   formatBytes,
   saveWallpaperBlob,
 } from '../lib/storage';
-import { type AuthSession, SUPABASE_CONFIGURED } from '../lib/supabase';
+import {
+  type AuthSession,
+  sendEmailOtp,
+  signInWithEmailPassword,
+  signOutSupabase,
+  signUpWithEmailPassword,
+  startGoogleOAuth,
+  SUPABASE_CONFIGURED,
+  verifyEmailOtp,
+} from '../lib/supabase';
 
 export type SettingsTab = 'appearance' | 'audio' | 'room' | 'apis' | 'storage' | 'account';
 
@@ -91,7 +101,10 @@ interface Props {
   onToggleDownloadPause: (id: string) => void;
   onRemoveDownload: (id: string) => void;
   onToggleService: (id: ConnectedService['id']) => void;
-  onSignInDemo: (mode: 'email' | 'google' | 'otp' | 'guest', email?: string) => void;
+  onSessionChange: (session: AuthSession) => void;
+  onSyncLibraryNow: () => void;
+  hapticsEnabled: boolean;
+  onToggleHaptics: (enabled: boolean) => void;
   onTriggerErrorTest: () => void;
 }
 
@@ -123,8 +136,12 @@ export function SettingsDrawer(props: Props) {
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
   const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<string | null>(null);
   const [apiHealthMsg, setApiHealthMsg] = useState<string | null>(null);
 
   const [downloadQuality, setDownloadQuality] = useState<AudioQuality>('320kbps');
@@ -199,6 +216,7 @@ export function SettingsDrawer(props: Props) {
   };
 
   const handleApply = () => {
+    hapticDouble();
     props.onApplySettings({
       appearance: draftAppearance,
       equalizer: draftEq,
@@ -489,17 +507,33 @@ export function SettingsDrawer(props: Props) {
                     </button>
                   ))}
                 </div>
-                <div className="field-row">
+                <label className="field-row">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Vibrate size={15} /> Vibration Sync
+                    <Vibrate size={15} /> Haptics (tactile vibration feedback)
                   </span>
+                  <input
+                    type="checkbox"
+                    checked={props.hapticsEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      props.onToggleHaptics(next);
+                      if (next) hapticLight();
+                    }}
+                  />
+                </label>
+                <div className="field-row">
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Beat Vibration Sync</span>
                   <div className="chip-grid">
                     {(['off', 'light', 'bass-only'] as VibrationIntensity[]).map((lvl) => (
                       <button
                         key={lvl}
                         type="button"
+                        disabled={!props.hapticsEnabled}
                         className={`chip ${draftAppearance.vibration === lvl ? 'active' : ''}`}
-                        onClick={() => updateAppearanceLive((p) => ({ ...p, vibration: lvl }))}
+                        onClick={() => {
+                          hapticLight();
+                          updateAppearanceLive((p) => ({ ...p, vibration: lvl }));
+                        }}
                       >
                         {lvl}
                       </button>
@@ -875,56 +909,230 @@ export function SettingsDrawer(props: Props) {
           {tab === 'account' && (
             <div className="panel-card">
               <h3 className="panel-card-title">
-                <span>Sign In &amp; Account Status</span>
-                <span className={`badge ${SUPABASE_CONFIGURED ? 'ok' : 'warn'}`}>
-                  {SUPABASE_CONFIGURED ? 'Supabase Live' : 'Guest / Demo'}
+                <span>Sign In &amp; Account</span>
+                <span className={`badge ${props.session.mode === 'supabase' ? 'ok' : SUPABASE_CONFIGURED ? 'muted' : 'warn'}`}>
+                  {props.session.mode === 'supabase'
+                    ? 'Signed In'
+                    : SUPABASE_CONFIGURED
+                      ? 'Guest Mode'
+                      : 'Auth Env Missing'}
                 </span>
               </h3>
-              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                Signed in as <strong>{props.session.displayName}</strong> ({props.session.email})
-              </div>
-              <input
-                className="field-input"
-                placeholder="Email address (Email/Password or 6-digit Brevo OTP)"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-              />
-              {otpSent && (
-                <div style={{ display: 'flex', gap: 8 }}>
+
+              {props.session.mode === 'supabase' ? (
+                <>
+                  <div className="account-profile-card">
+                    {props.session.avatarUrl ? (
+                      <img src={props.session.avatarUrl} alt={props.session.displayName} className="account-avatar-img" />
+                    ) : (
+                      <div className="account-avatar-fallback" style={{ background: props.session.avatarColor }}>
+                        {props.session.displayName.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong style={{ display: 'block', fontSize: '0.94rem' }}>{props.session.displayName}</strong>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        {props.session.email} · {props.session.provider || 'email'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {authStatus && <div style={{ fontSize: '0.78rem', color: 'var(--bg-accent)' }}>{authStatus}</div>}
+
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className="pill-btn accent"
+                      onClick={() => {
+                        hapticDouble();
+                        props.onSyncLibraryNow();
+                        setAuthStatus('Library synced with your account.');
+                      }}
+                    >
+                      Sync Library Now
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        setAuthStatus(null);
+                        await signOutSupabase(props.session);
+                        props.onSessionChange({
+                          userId: `guest-${Math.random().toString(36).slice(2, 8)}`,
+                          email: 'Guest browsing',
+                          displayName: 'Guest',
+                          mode: 'guest',
+                          avatarColor: '#38bdf8',
+                        });
+                        hapticLight();
+                        setAuthBusy(false);
+                      }}
+                    >
+                      Sign Out
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    Browsing as <strong>Guest</strong> (library saved locally on this device). Sign in to sync history, likes, and playlists across devices.
+                  </div>
+
                   <input
                     className="field-input"
-                    placeholder="Enter 6-digit OTP code"
-                    maxLength={6}
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value)}
+                    type="email"
+                    placeholder="Email address"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="pill-btn accent"
-                    onClick={() => {
-                      props.onSignInDemo('otp', authEmail || 'user@opplayer.app');
-                      setOtpSent(false);
-                    }}
-                  >
-                    Verify OTP
-                  </button>
-                </div>
+                  <input
+                    className="field-input"
+                    type="password"
+                    placeholder="Password (for Email/Password sign in or sign up)"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                  />
+
+                  {otpSent && (
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="field-input"
+                        placeholder="6-digit OTP code"
+                        maxLength={6}
+                        value={otpInput}
+                        onChange={(e) => setOtpInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="pill-btn accent"
+                        disabled={authBusy}
+                        onClick={async () => {
+                          setAuthBusy(true);
+                          setAuthError(null);
+                          try {
+                            const s = await verifyEmailOtp(authEmail.trim(), otpInput.trim());
+                            props.onSessionChange(s);
+                            hapticDouble();
+                            setOtpSent(false);
+                            setAuthStatus('Signed in via OTP!');
+                          } catch (err) {
+                            setAuthError((err as Error).message);
+                          } finally {
+                            setAuthBusy(false);
+                          }
+                        }}
+                      >
+                        Verify
+                      </button>
+                    </div>
+                  )}
+
+                  {authError && <div style={{ fontSize: '0.78rem', color: '#fb7185' }}>{authError}</div>}
+                  {authStatus && <div style={{ fontSize: '0.78rem', color: 'var(--bg-accent)' }}>{authStatus}</div>}
+
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className="pill-btn accent"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        if (!authEmail.trim() || !authPassword) {
+                          setAuthError('Enter your email and password.');
+                          return;
+                        }
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          const s = await signInWithEmailPassword(authEmail.trim(), authPassword);
+                          props.onSessionChange(s);
+                          hapticDouble();
+                        } catch (err) {
+                          setAuthError((err as Error).message);
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      {authBusy ? 'Signing in...' : 'Sign In'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        if (!authEmail.trim() || authPassword.length < 6) {
+                          setAuthError('Enter email and a password (6+ chars) to create an account.');
+                          return;
+                        }
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          const s = await signUpWithEmailPassword(authEmail.trim(), authPassword);
+                          if (s) {
+                            props.onSessionChange(s);
+                            hapticDouble();
+                          } else {
+                            setAuthStatus('Check your inbox to verify your account.');
+                          }
+                        } catch (err) {
+                          setAuthError((err as Error).message);
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      Create Account
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={authBusy}
+                      onClick={() => {
+                        setAuthError(null);
+                        try {
+                          hapticLight();
+                          startGoogleOAuth();
+                        } catch (err) {
+                          setAuthError((err as Error).message);
+                        }
+                      }}
+                    >
+                      Google OAuth
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        if (!authEmail.trim()) {
+                          setAuthError('Enter your email first to receive an OTP.');
+                          return;
+                        }
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          await sendEmailOtp(authEmail.trim());
+                          setOtpSent(true);
+                          setAuthStatus('OTP sent! Check your email.');
+                          hapticLight();
+                        } catch (err) {
+                          setAuthError((err as Error).message);
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      Send OTP
+                    </button>
+                  </div>
+                </>
               )}
-              <div className="chip-grid">
-                <button
-                  type="button"
-                  className="pill-btn accent"
-                  onClick={() => props.onSignInDemo('google', authEmail || 'listener@gmail.com')}
-                >
-                  Google OAuth
-                </button>
-                <button type="button" className="pill-btn" onClick={() => setOtpSent(true)}>
-                  Send 6-Digit OTP
-                </button>
-                <button type="button" className="pill-btn" onClick={() => props.onSignInDemo('guest')}>
-                  Continue as Guest
-                </button>
-              </div>
             </div>
           )}
         </div>
