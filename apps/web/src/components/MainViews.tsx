@@ -426,8 +426,30 @@ function rankSuggestions(tracks: Track[], rawQuery: string): Track[] {
   return [...tracks].sort((a, b) => score(a) - score(b)).slice(0, 8);
 }
 
+const RECENT_SEARCHES_KEY = 'opplayer_recent_searches';
+const MAX_RECENT_SEARCHES = 12;
+
+function loadRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(items: string[]): void {
+  try {
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /* ==========================================================================
-   SEARCH VIEW (JioSaavn, Gaana, YouTube Music-only + Live Auto-Suggest)
+   SEARCH VIEW (JioSaavn, Gaana, YouTube Music-only + Live Auto-Suggest + Recent Searches)
    ========================================================================== */
 export function SearchView({
   favorites,
@@ -445,6 +467,7 @@ export function SearchView({
   const [results, setResults] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
 
   // Live auto-suggest state
   const [suggestions, setSuggestions] = useState<Track[]>([]);
@@ -454,13 +477,43 @@ export function SearchView({
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
 
+  const pushRecentSearch = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    setRecentSearches((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        MAX_RECENT_SEARCHES,
+      );
+      saveRecentSearches(next);
+      return next;
+    });
+  };
+
+  const removeRecentSearch = (term: string) => {
+    hapticLight();
+    setRecentSearches((prev) => {
+      const next = prev.filter((item) => item.toLowerCase() !== term.toLowerCase());
+      saveRecentSearches(next);
+      return next;
+    });
+  };
+
+  const clearAllRecentSearches = () => {
+    hapticLight();
+    setRecentSearches([]);
+    saveRecentSearches([]);
+  };
+
   const runSearch = async (q: string) => {
+    const trimmed = q.trim();
+    if (trimmed) pushRecentSearch(trimmed);
     setSuggestOpen(false);
     setActiveSuggestIdx(-1);
     setLoading(true);
     setWarning(null);
     try {
-      const res = await searchTracks(q);
+      const res = await searchTracks(trimmed);
       setResults(res.results);
       if (res.warnings?.length) setWarning(res.warnings[0]);
     } finally {
@@ -524,6 +577,7 @@ export function SearchView({
 
   const handleSelectSuggestion = (track: Track) => {
     hapticLight();
+    pushRecentSearch(query.trim() || track.title);
     setQuery(track.title);
     setSuggestOpen(false);
     setActiveSuggestIdx(-1);
@@ -584,8 +638,10 @@ export function SearchView({
                   className="search-clear-btn"
                   aria-label="Clear search"
                   onClick={() => {
+                    hapticLight();
                     setQuery('');
                     setSuggestions([]);
+                    setResults([]);
                     setSuggestOpen(false);
                   }}
                 >
@@ -676,6 +732,54 @@ export function SearchView({
         {warning && <div style={{ fontSize: '0.76rem', color: 'var(--bg-accent)' }}>{warning}</div>}
       </div>
 
+      {/* Recent Searches — shown only when input is empty and no live suggestions/results are displayed */}
+      {!query.trim() && !suggestOpen && results.length === 0 && recentSearches.length > 0 && (
+        <div className="panel-card recent-searches-card">
+          <div className="section-head">
+            <h3 className="panel-card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Clock size={14} /> Recent Searches
+            </h3>
+            <button
+              type="button"
+              className="chip"
+              onClick={clearAllRecentSearches}
+              style={{ padding: '4px 10px' }}
+            >
+              Clear all
+            </button>
+          </div>
+          <div className="recent-search-list">
+            {recentSearches.map((term) => (
+              <div key={term.toLowerCase()} className="recent-search-pill">
+                <button
+                  type="button"
+                  className="recent-search-btn"
+                  onClick={() => {
+                    hapticLight();
+                    setQuery(term);
+                    void runSearch(term);
+                  }}
+                >
+                  <Clock size={13} className="recent-search-icon" />
+                  <span>{term}</span>
+                </button>
+                <button
+                  type="button"
+                  className="recent-search-remove"
+                  aria-label={`Remove ${term} from recent searches`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeRecentSearch(term);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="panel-card">
         <h3 className="panel-card-title">
           <span>Results ({visible.length})</span>
@@ -704,7 +808,16 @@ export function SearchView({
                 <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onEnqueueDownload(t, '320kbps')}>
                   <Download size={14} />
                 </button>
-                <button type="button" className="pill-btn accent" style={{ height: 32, padding: '0 12px' }} onClick={() => onPlayTrack(t, true)}>
+                <button
+                  type="button"
+                  className="pill-btn accent"
+                  style={{ height: 32, padding: '0 12px' }}
+                  onClick={() => {
+                    hapticLight();
+                    pushRecentSearch(query.trim() || t.title);
+                    onPlayTrack(t, true);
+                  }}
+                >
                   <Play size={13} fill="currentColor" /> Play
                 </button>
               </div>

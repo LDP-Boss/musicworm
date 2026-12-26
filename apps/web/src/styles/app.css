@@ -673,6 +673,61 @@ button {
   color: #061018;
 }
 
+/* Recent Searches Pills */
+.recent-search-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.recent-search-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--radius-pill);
+  border: var(--border-width) var(--border-style) var(--border-color);
+  background: color-mix(in srgb, var(--bg-surface) 84%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.14s ease;
+}
+.recent-search-pill:hover {
+  border-color: var(--bg-accent);
+  background: var(--bg-surface-hover);
+}
+.recent-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 2px 2px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.recent-search-icon {
+  color: var(--bg-accent);
+  flex-shrink: 0;
+}
+.recent-search-remove {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.recent-search-remove:hover {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  color: var(--text-primary);
+}
+
 .np-queue-list {
   display: flex;
   flex-direction: column;
