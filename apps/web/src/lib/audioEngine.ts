@@ -20,6 +20,9 @@ class OpplayerAudioEngine {
   private masterGain: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private mediaEl: HTMLAudioElement | null = null;
+  private preloadEl: HTMLAudioElement | null = null;
+  private preloadedUrl: string | null = null;
+  private pendingSeekSec: number | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
   private dataArray: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(128));
 
@@ -97,9 +100,40 @@ class OpplayerAudioEngine {
       const el = document.createElement('audio');
       el.crossOrigin = 'anonymous';
       el.preload = 'auto';
+      el.addEventListener('loadedmetadata', () => {
+        if (this.pendingSeekSec !== null) {
+          const dur = el.duration;
+          const clamped = Number.isFinite(dur) && dur > 0
+            ? Math.max(0, Math.min(dur, this.pendingSeekSec))
+            : Math.max(0, this.pendingSeekSec);
+          try {
+            el.currentTime = clamped;
+          } catch {
+            // ignore seek failure before ready
+          }
+          this.pendingSeekSec = null;
+        }
+      });
       this.mediaEl = el;
     }
     return this.mediaEl;
+  }
+
+  /**
+   * Quietly preloads the next track's streamUrl so skipping or advancing plays instantly.
+   */
+  public preloadNextTrack(track: Track | null): void {
+    const resolvedUrl = normalizeStreamUrl(track?.streamUrl);
+    if (!resolvedUrl || resolvedUrl === this.preloadedUrl) return;
+    if (!this.preloadEl) {
+      const el = document.createElement('audio');
+      el.crossOrigin = 'anonymous';
+      el.preload = 'auto';
+      this.preloadEl = el;
+    }
+    this.preloadedUrl = resolvedUrl;
+    this.preloadEl.src = resolvedUrl;
+    this.preloadEl.load();
   }
 
   private attachMediaElementToGraph(): void {
@@ -176,7 +210,7 @@ class OpplayerAudioEngine {
     return this.ctx?.state ?? 'uninitialized';
   }
 
-  public loadTrack(track: Track, autoPlay = true) {
+  public loadTrack(track: Track, autoPlay = true, initialTimeSec = 0) {
     if (this.crossfadeTimer !== null) {
       clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
@@ -186,6 +220,7 @@ class OpplayerAudioEngine {
     const shouldFade =
       hadTrackPlaying &&
       autoPlay &&
+      initialTimeSec <= 0 &&
       this.crossfade.enabled &&
       this.crossfade.durationSec > 0 &&
       this.masterGain !== null &&
@@ -199,18 +234,19 @@ class OpplayerAudioEngine {
       this.masterGain!.gain.linearRampToValueAtTime(0.001, now + fadeOutSec);
       this.crossfadeTimer = window.setTimeout(() => {
         this.crossfadeTimer = null;
-        this.loadTrackImmediate(track, true, true);
+        this.loadTrackImmediate(track, true, true, initialTimeSec);
       }, Math.round(fadeOutSec * 1000));
       return;
     }
 
-    this.loadTrackImmediate(track, autoPlay, hadTrackPlaying && autoPlay);
+    this.loadTrackImmediate(track, autoPlay, hadTrackPlaying && autoPlay && initialTimeSec <= 0, initialTimeSec);
   }
 
-  private loadTrackImmediate(track: Track, autoPlay: boolean, fadeIn: boolean) {
+  private loadTrackImmediate(track: Track, autoPlay: boolean, fadeIn: boolean, initialTimeSec = 0) {
     this.currentTrack = track;
     const resolvedUrl = normalizeStreamUrl(track.streamUrl);
     const el = this.getMediaElement();
+    this.pendingSeekSec = initialTimeSec > 0 ? initialTimeSec : null;
 
     if (!resolvedUrl) {
       el.pause();
@@ -229,7 +265,6 @@ class OpplayerAudioEngine {
       el.src = resolvedUrl;
     }
     el.load();
-    el.currentTime = 0;
 
     if (autoPlay) {
       this.attachMediaElementToGraph();
@@ -283,13 +318,19 @@ class OpplayerAudioEngine {
 
   public seek(sec: number) {
     if (!this.currentTrack) return;
-    const dur = this.getDuration() || this.currentTrack.duration || 0;
-    const clamped = Math.max(0, dur > 0 ? Math.min(dur, sec) : sec);
-    this.getMediaElement().currentTime = clamped;
+    const el = this.getMediaElement();
+    if (!Number.isFinite(el.duration) || el.duration <= 0) {
+      this.pendingSeekSec = Math.max(0, sec);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(el.duration, sec));
+    this.pendingSeekSec = null;
+    el.currentTime = clamped;
   }
 
   public getCurrentTime(): number {
     if (!this.currentTrack) return 0;
+    if (this.pendingSeekSec !== null) return this.pendingSeekSec;
     return this.getMediaElement().currentTime || 0;
   }
 

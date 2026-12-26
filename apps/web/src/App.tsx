@@ -180,6 +180,42 @@ function readWithFallback<T>(key: string, legacyKey: string, fallback: T): T {
   return readJson(legacyKey, fallback);
 }
 
+const PLAYBACK_STATE_KEY = 'opplayer_playback_state_v1';
+
+interface SavedPlaybackState {
+  currentTrack: Track | null;
+  queue: Track[];
+  queueIndex: number;
+  currentTime: number;
+  volume: number;
+  isMuted: boolean;
+  shuffle: boolean;
+  repeat: boolean;
+  savedAt: number;
+}
+
+function readSavedPlaybackState(): SavedPlaybackState | null {
+  try {
+    const raw = localStorage.getItem(PLAYBACK_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPlaybackState>;
+    if (!Array.isArray(parsed.queue) || parsed.queue.length === 0) return null;
+    return {
+      currentTrack: parsed.currentTrack ?? parsed.queue[parsed.queueIndex ?? 0] ?? null,
+      queue: parsed.queue.filter((t) => t && !t.isDemoSynth && t.source !== 'demo'),
+      queueIndex: typeof parsed.queueIndex === 'number' ? parsed.queueIndex : 0,
+      currentTime: typeof parsed.currentTime === 'number' && Number.isFinite(parsed.currentTime) ? parsed.currentTime : 0,
+      volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : 0.78,
+      isMuted: Boolean(parsed.isMuted),
+      shuffle: Boolean(parsed.shuffle),
+      repeat: Boolean(parsed.repeat),
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const isNotFound =
     typeof window !== 'undefined' &&
@@ -229,17 +265,28 @@ export default function App() {
     readWithFallback('opplayer:session', 'musicworm:session', createGuestSession()),
   );
 
-  // Clean empty/idle player state until the user picks a song
-  const [queue, setQueue] = useState<Track[]>([]);
-  const [queueIndex, setQueueIndex] = useState(-1);
+  // Restore last played track, queue, exact position, volume, shuffle & repeat (PAUSED ready-to-resume)
+  const initialPlaybackRef = useRef<SavedPlaybackState | null>(null);
+  if (initialPlaybackRef.current === null) {
+    initialPlaybackRef.current = readSavedPlaybackState();
+  }
+  const initState = initialPlaybackRef.current;
+
+  const [queue, setQueue] = useState<Track[]>(() => initState?.queue ?? []);
+  const [queueIndex, setQueueIndex] = useState<number>(() => {
+    if (!initState?.queue.length) return -1;
+    return Math.max(0, Math.min(initState.queue.length - 1, initState.queueIndex));
+  });
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [volume, setVolume] = useState(0.78);
-  const [prevVolume, setPrevVolume] = useState(0.78);
+  const [currentTime, setCurrentTime] = useState<number>(() => initState?.currentTime ?? 0);
+  const [volume, setVolume] = useState<number>(() => (initState?.isMuted ? 0 : initState?.volume ?? 0.78));
+  const [prevVolume, setPrevVolume] = useState<number>(() => initState?.volume ?? 0.78);
   const [volumeToast, setVolumeToast] = useState<string | null>(null);
   const volumeToastTimerRef = useRef<number | null>(null);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeat, setRepeat] = useState(false);
+  const [shuffle, setShuffle] = useState<boolean>(() => initState?.shuffle ?? false);
+  const [repeat, setRepeat] = useState<boolean>(() => initState?.repeat ?? false);
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
   const [audioStats, setAudioStats] = useState<AudioFrameStats>({
@@ -307,6 +354,89 @@ export default function App() {
       setYoutubeSeeds(yt.queries);
     }
   }, []);
+
+  const persistPlaybackState = useCallback(
+    (overrideTime?: number) => {
+      try {
+        const payload: SavedPlaybackState = {
+          currentTrack,
+          queue: queue.slice(0, 80),
+          queueIndex,
+          currentTime: overrideTime ?? audioEngine.getCurrentTime() ?? currentTime,
+          volume: volume === 0 ? prevVolume : volume,
+          isMuted: volume === 0,
+          shuffle,
+          repeat,
+          savedAt: Date.now(),
+        };
+        localStorage.setItem(PLAYBACK_STATE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore quota/storage errors
+      }
+    },
+    [currentTrack, queue, queueIndex, currentTime, volume, prevVolume, shuffle, repeat],
+  );
+
+  // Restore saved track into audioEngine in PAUSED state with exact currentTime on first mount
+  useEffect(() => {
+    const saved = initialPlaybackRef.current;
+    if (saved?.queue?.length) {
+      const idx = Math.max(0, Math.min(saved.queue.length - 1, saved.queueIndex));
+      const tr = saved.queue[idx];
+      if (tr) {
+        audioEngine.setVolume(saved.isMuted ? 0 : saved.volume);
+        audioEngine.loadTrack(tr, false, saved.currentTime);
+        setCurrentTime(saved.currentTime);
+      }
+    }
+  }, []);
+
+  // Listen for non-disruptive Service Worker updates
+  useEffect(() => {
+    const onUpdate = (e: Event) => {
+      const worker = (e as CustomEvent<ServiceWorker>).detail;
+      if (worker) {
+        setWaitingWorker(worker);
+        setUpdateBannerDismissed(false);
+      }
+    };
+    window.addEventListener('opplayer:update-available', onUpdate);
+    return () => window.removeEventListener('opplayer:update-available', onUpdate);
+  }, []);
+
+  // Save playback state immediately on beforeunload & visibilitychange (and periodically while playing)
+  useEffect(() => {
+    const flush = () => persistPlaybackState();
+    const onVisibility = () => {
+      if (document.hidden) flush();
+    };
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = isPlaying ? window.setInterval(flush, 2500) : null;
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (interval !== null) clearInterval(interval);
+    };
+  }, [persistPlaybackState, isPlaying]);
+
+  // Preload next track quietly shortly after current track starts playing
+  useEffect(() => {
+    if (!currentTrack || queue.length < 2) return;
+    const nextIdx = (queueIndex + 1) % queue.length;
+    const nextTrack = queue[nextIdx];
+    if (!nextTrack || nextTrack.id === currentTrack.id) return;
+    const timer = window.setTimeout(() => {
+      if (nextTrack.streamUrl) {
+        audioEngine.preloadNextTrack(nextTrack);
+      } else {
+        void resolveTrackStream(nextTrack).then((resolved) => {
+          if (resolved.streamUrl) audioEngine.preloadNextTrack(resolved);
+        });
+      }
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [currentTrack?.id, queueIndex, queue]);
 
   // Recover OAuth redirect session + Google YouTube Music interests on boot
   useEffect(() => {
@@ -613,27 +743,114 @@ export default function App() {
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
+      persistPlaybackState(audioEngine.getCurrentTime());
       broadcastRoomState(currentTrack, false, audioEngine.getCurrentTime());
     } else {
-      if (audioEngine.getCurrentTime() === 0) {
-        audioEngine.loadTrack(currentTrack, true);
+      const resumeAt = audioEngine.getCurrentTime() || currentTime || 0;
+      const startNow = (resolved: Track) => {
+        audioEngine.loadTrack(resolved, true, resumeAt);
+        setIsPlaying(audioEngine.getIsPlaying());
+        broadcastRoomState(resolved, audioEngine.getIsPlaying(), resumeAt);
+      };
+      if (!currentTrack.streamUrl && currentTrack.source !== 'local') {
+        void resolveTrackStream(currentTrack).then((resolved) => {
+          setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
+          startNow(resolved);
+        });
       } else {
         audioEngine.play();
+        if (!audioEngine.getIsPlaying()) {
+          startNow(currentTrack);
+        } else {
+          setIsPlaying(true);
+          broadcastRoomState(currentTrack, true, resumeAt);
+        }
       }
-      setIsPlaying(audioEngine.getIsPlaying());
-      broadcastRoomState(currentTrack, audioEngine.getIsPlaying(), audioEngine.getCurrentTime());
     }
-  }, [currentTrack, isPlaying, broadcastRoomState]);
+  }, [currentTrack, isPlaying, currentTime, broadcastRoomState, persistPlaybackState]);
 
   const handleSeek = useCallback(
     (sec: number) => {
       if (!currentTrack) return;
       audioEngine.seek(sec);
       setCurrentTime(sec);
+      persistPlaybackState(sec);
       broadcastRoomState(currentTrack, isPlaying, sec);
     },
-    [currentTrack, isPlaying, broadcastRoomState],
+    [currentTrack, isPlaying, broadcastRoomState, persistPlaybackState],
   );
+
+  // Notification Center & Lockscreen Mini Player (MediaSession API)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!currentTrack) {
+      ms.metadata = null;
+      ms.playbackState = 'none';
+      return;
+    }
+
+    const art = currentTrack.artworkUrl;
+    ms.metadata = new MediaMetadata({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album || 'opplayer',
+      artwork: art
+        ? [
+            { src: art, sizes: '96x96', type: 'image/jpeg' },
+            { src: art, sizes: '128x128', type: 'image/jpeg' },
+            { src: art, sizes: '256x256', type: 'image/jpeg' },
+            { src: art, sizes: '512x512', type: 'image/jpeg' },
+          ]
+        : [],
+    });
+    ms.playbackState = isPlaying ? 'playing' : 'paused';
+
+    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // unsupported action on this platform
+      }
+    };
+
+    safeSet('play', () => {
+      if (!isPlaying) togglePlay();
+    });
+    safeSet('pause', () => {
+      if (isPlaying) togglePlay();
+    });
+    safeSet('previoustrack', () => handlePrev());
+    safeSet('nexttrack', () => handleNext());
+    safeSet('seekbackward', (details) => {
+      handleSeek(Math.max(0, audioEngine.getCurrentTime() - (details.seekOffset || 10)));
+    });
+    safeSet('seekforward', (details) => {
+      handleSeek(audioEngine.getCurrentTime() + (details.seekOffset || 10));
+    });
+    safeSet('seekto', (details) => {
+      if (typeof details.seekTime === 'number') handleSeek(details.seekTime);
+    });
+    safeSet('stop', () => {
+      audioEngine.pause();
+      setIsPlaying(false);
+      persistPlaybackState(audioEngine.getCurrentTime());
+    });
+  }, [currentTrack, isPlaying, togglePlay, handlePrev, handleNext, handleSeek, persistPlaybackState]);
+
+  // Keep notification progress bar synced smoothly via setPositionState
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentTrack) return;
+    if (typeof navigator.mediaSession.setPositionState !== 'function') return;
+    const duration = audioEngine.getDuration() || currentTrack.duration || 0;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const position = Math.max(0, Math.min(duration, currentTime));
+    try {
+      navigator.mediaSession.setPositionState({ duration, playbackRate: 1, position });
+    } catch {
+      // ignore position state errors when metadata isn't ready
+    }
+  }, [currentTrack, currentTime, isPlaying]);
 
   const showVolumeToast = useCallback((label: string) => {
     setVolumeToast(label);
@@ -1541,10 +1758,43 @@ export default function App() {
         }
       />
 
-      {/* Subtle Volume Toast for Keyboard Shortcuts */}
+      {/* Subtle Volume / Action Toast */}
       {volumeToast && (
         <div className="volume-toast" role="status" aria-live="polite">
           <Volume2 size={14} /> {volumeToast}
+        </div>
+      )}
+
+      {/* Non-Disruptive Service Worker Update Banner */}
+      {waitingWorker && !updateBannerDismissed && (
+        <div className="update-banner" role="status" aria-live="polite">
+          <span>New update available</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="chip"
+              style={{ padding: '4px 10px' }}
+              onClick={() => setUpdateBannerDismissed(true)}
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              className="pill-btn accent"
+              style={{ height: 28, padding: '0 12px', fontSize: '0.72rem' }}
+              onClick={() => {
+                persistPlaybackState();
+                navigator.serviceWorker.addEventListener(
+                  'controllerchange',
+                  () => window.location.reload(),
+                  { once: true },
+                );
+                waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+              }}
+            >
+              Update now
+            </button>
+          </div>
         </div>
       )}
 
