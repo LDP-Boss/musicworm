@@ -152,8 +152,12 @@ export type NavView =
   | 'now-playing'
   | 'rooms';
 
+export type WallpaperBeatMode = 'off' | 'subtle' | 'dynamic';
+
 export interface BeatSyncSettings {
   enabled: boolean;
+  mode?: WallpaperBeatMode;
+  intensity?: number; // 0..100
   shake: boolean;
   shakeIntensity: number; // 0..1 (maps to 2px..5px)
   zoom: boolean;

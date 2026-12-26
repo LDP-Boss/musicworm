@@ -21,6 +21,9 @@ import {
   Users,
   Vibrate,
   X,
+  ExternalLink,
+  Keyboard,
+  Mail,
 } from 'lucide-react';
 import type {
   AppearanceSettings,
@@ -36,6 +39,7 @@ import type {
   RoomParticipant,
   Track,
   VibrationIntensity,
+  WallpaperBeatMode,
 } from '@have-n/shared';
 import { THEMES } from '../data/themes';
 import { EQ_BAND_LABELS, EQ_PRESETS } from '../data/catalog';
@@ -446,40 +450,64 @@ export function SettingsDrawer(props: Props) {
                     </button>
                   )}
                 </div>
-                <label className="field-row">
-                  <span>Live Beat-Sync (AnalyserNode fftSize: 256)</span>
+                <div className="field-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontWeight: 600 }}>Wallpaper Beat / Shake</span>
+                    <span className="badge">
+                      {(draftAppearance.beatSync.mode ?? 'subtle') === 'off'
+                        ? 'Off'
+                        : (draftAppearance.beatSync.mode ?? 'subtle') === 'dynamic'
+                          ? 'Dynamic Beat'
+                          : 'Subtle Pulse'}
+                    </span>
+                  </div>
+                  <div className="chip-grid">
+                    {([
+                      ['off', 'Off'],
+                      ['subtle', 'Subtle Pulse'],
+                      ['dynamic', 'Dynamic Beat'],
+                    ] as Array<[WallpaperBeatMode, string]>).map(([modeId, label]) => {
+                      const active = (draftAppearance.beatSync.mode ?? (draftAppearance.beatSync.enabled ? 'subtle' : 'off')) === modeId;
+                      return (
+                        <button
+                          key={modeId}
+                          type="button"
+                          className={`chip ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            hapticLight();
+                            updateAppearanceLive((p) => ({
+                              ...p,
+                              beatSync: {
+                                ...p.beatSync,
+                                enabled: modeId !== 'off',
+                                mode: modeId,
+                              },
+                            }));
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="field-row">
+                  <span>Beat Intensity ({draftAppearance.beatSync.intensity ?? 55}%)</span>
                   <input
-                    type="checkbox"
-                    checked={draftAppearance.beatSync.enabled}
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    disabled={(draftAppearance.beatSync.mode ?? 'subtle') === 'off'}
+                    value={draftAppearance.beatSync.intensity ?? 55}
                     onChange={(e) =>
                       updateAppearanceLive((p) => ({
                         ...p,
-                        beatSync: { ...p.beatSync, enabled: e.target.checked },
+                        beatSync: { ...p.beatSync, intensity: Number(e.target.value) },
                       }))
                     }
+                    style={{ width: 160, accentColor: 'var(--bg-accent)' }}
                   />
-                </label>
-                <div className="chip-grid">
-                  {([
-                    ['shake', 'Bass Shake'],
-                    ['zoom', 'Pulse / Zoom'],
-                    ['glow', 'Glow Flash'],
-                    ['blurBreathe', 'Blur Breathe'],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`chip ${draftAppearance.beatSync[key] ? 'active' : ''}`}
-                      onClick={() =>
-                        updateAppearanceLive((p) => ({
-                          ...p,
-                          beatSync: { ...p.beatSync, [key]: !p.beatSync[key] },
-                        }))
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
                 </div>
               </div>
 
@@ -539,6 +567,21 @@ export function SettingsDrawer(props: Props) {
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Keyboard size={14} /> Keyboard Shortcuts
+                  </span>
+                </h3>
+                <div className="shortcut-grid">
+                  <div className="shortcut-row"><kbd>Space</kbd><span>Play / Pause</span></div>
+                  <div className="shortcut-row"><kbd>&larr; / &rarr;</kbd><span>Seek 5s (Shift: 10s)</span></div>
+                  <div className="shortcut-row"><kbd>&uarr; / &darr;</kbd><span>Volume &plusmn;5%</span></div>
+                  <div className="shortcut-row"><kbd>M</kbd><span>Mute / Unmute</span></div>
+                  <div className="shortcut-row"><kbd>N / P</kbd><span>Next / Previous track</span></div>
                 </div>
               </div>
             </>
@@ -653,6 +696,21 @@ export function SettingsDrawer(props: Props) {
                       </div>
                     );
                   })}
+                </div>
+              </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Keyboard size={14} /> Keyboard Shortcuts
+                  </span>
+                </h3>
+                <div className="shortcut-grid">
+                  <div className="shortcut-row"><kbd>Space</kbd><span>Play / Pause</span></div>
+                  <div className="shortcut-row"><kbd>&larr; / &rarr;</kbd><span>Seek 5s (Shift: 10s)</span></div>
+                  <div className="shortcut-row"><kbd>&uarr; / &darr;</kbd><span>Volume &plusmn;5%</span></div>
+                  <div className="shortcut-row"><kbd>M</kbd><span>Mute / Unmute</span></div>
+                  <div className="shortcut-row"><kbd>N / P</kbd><span>Next / Previous track</span></div>
                 </div>
               </div>
             </>
@@ -902,6 +960,21 @@ export function SettingsDrawer(props: Props) {
                   {formatBytes(storageStats.quotaBytes)}
                 </div>
               </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Keyboard size={14} /> Keyboard Shortcuts
+                  </span>
+                </h3>
+                <div className="shortcut-grid">
+                  <div className="shortcut-row"><kbd>Space</kbd><span>Play / Pause</span></div>
+                  <div className="shortcut-row"><kbd>&larr; / &rarr;</kbd><span>Seek 5s (Shift: 10s)</span></div>
+                  <div className="shortcut-row"><kbd>&uarr; / &darr;</kbd><span>Volume &plusmn;5%</span></div>
+                  <div className="shortcut-row"><kbd>M</kbd><span>Mute / Unmute</span></div>
+                  <div className="shortcut-row"><kbd>N / P</kbd><span>Next / Previous track</span></div>
+                </div>
+              </div>
             </>
           )}
 
@@ -1135,6 +1208,35 @@ export function SettingsDrawer(props: Props) {
               )}
             </div>
           )}
+          {/* App Info / About Footer Card — Always visible at bottom of Settings */}
+          <div className="panel-card app-info-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontFamily: 'var(--font-display)', fontSize: '0.96rem' }}>opplayer</strong>
+              <span className="badge muted">v1.0.0</span>
+            </div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+              Created by <strong>LDP</strong>
+            </div>
+            <div className="app-info-links">
+              <a
+                href="https://ldp-portfolio.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="app-info-link"
+              >
+                <ExternalLink size={13} /> Portfolio: ldp-portfolio.vercel.app
+              </a>
+              <a
+                href="mailto:musicw0rm16@gmail.com?subject=opplayer%20Feedback%20%2F%20Report"
+                className="app-info-link"
+              >
+                <Mail size={13} /> Feedback / Report: musicw0rm16@gmail.com
+              </a>
+            </div>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+              Synced lyrics via LRCLIB · Streams via YouTube &amp; JioSaavn · React + Vite + Hono
+            </div>
+          </div>
         </div>
 
         <div className="drawer-footer">

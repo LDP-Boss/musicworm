@@ -97,14 +97,16 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   },
   beatSync: {
     enabled: true,
-    shake: true,
-    shakeIntensity: 0.65,
+    mode: 'subtle',
+    intensity: 55,
+    shake: false,
+    shakeIntensity: 0.4,
     zoom: true,
-    zoomIntensity: 0.72,
+    zoomIntensity: 0.55,
     glow: true,
-    glowIntensity: 0.8,
+    glowIntensity: 0.55,
     blurBreathe: true,
-    blurIntensity: 0.5,
+    blurIntensity: 0.45,
   },
   lyricScale: 1,
 };
@@ -230,6 +232,9 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(0.78);
+  const [prevVolume, setPrevVolume] = useState(0.78);
+  const [volumeToast, setVolumeToast] = useState<string | null>(null);
+  const volumeToastTimerRef = useRef<number | null>(null);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
@@ -652,6 +657,71 @@ export default function App() {
     });
   }, [repeat, handleNext]);
 
+  const showVolumeToast = useCallback((label: string) => {
+    setVolumeToast(label);
+    if (volumeToastTimerRef.current !== null) clearTimeout(volumeToastTimerRef.current);
+    volumeToastTimerRef.current = window.setTimeout(() => {
+      setVolumeToast(null);
+      volumeToastTimerRef.current = null;
+    }, 1300);
+  }, []);
+
+  const setVolumeAndSync = useCallback(
+    (nextVol: number, toast = false) => {
+      const clamped = Math.max(0, Math.min(1, Math.round(nextVol * 100) / 100));
+      setVolume(clamped);
+      audioEngine.setVolume(clamped);
+      if (toast) showVolumeToast(clamped === 0 ? 'Muted' : `Volume ${Math.round(clamped * 100)}%`);
+    },
+    [showVolumeToast],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(currentTime + (e.shiftKey ? 10 : 5));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(Math.max(0, currentTime - (e.shiftKey ? 10 : 5)));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setVolumeAndSync(volume + 0.05, true);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setVolumeAndSync(volume - 0.05, true);
+      } else if (e.key.toLowerCase() === 'm') {
+        if (volume > 0) {
+          setPrevVolume(volume);
+          setVolumeAndSync(0, true);
+        } else {
+          setVolumeAndSync(prevVolume > 0 ? prevVolume : 0.78, true);
+        }
+      } else if (e.key.toLowerCase() === 'n') {
+        handleNext();
+      } else if (e.key.toLowerCase() === 'p') {
+        handlePrev();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePlay, handleSeek, currentTime, volume, prevVolume, setVolumeAndSync, handleNext, handlePrev]);
+
   useEffect(() => {
     let raf = 0;
     let lastTimeUpdate = 0;
@@ -897,7 +967,7 @@ export default function App() {
             </div>
           </header>
 
-          <main>
+          <main key={activeView} className={isFullscreenPlayer ? 'view-enter-fullscreen' : 'view-enter'}>
             {activeView === 'discover' && (
               <DiscoverView
                 currentTrack={currentTrack}
@@ -1047,7 +1117,7 @@ export default function App() {
           </main>
         </div>
 
-        {/* MINI PLAYER BAR — Shown only when a song is loaded AND fullscreen player is closed */}
+        {/* MINI PLAYER BAR — Full-bleed spectrum behind all controls (z-index: 0) */}
         {currentTrack && !isFullscreenPlayer && (
           <footer
             className="mw-mini-player interactive"
@@ -1066,6 +1136,8 @@ export default function App() {
               }
             }}
           >
+            <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} />
+
             <div className="mini-left">
               <img className="mini-thumb" src={currentTrack.artworkUrl} alt={currentTrack.title} />
               <div className="mini-meta">
@@ -1086,7 +1158,7 @@ export default function App() {
                     handlePrev();
                   }}
                   aria-label="Previous"
-                  title="Previous"
+                  title="Previous (P)"
                 >
                   <SkipBack size={15} />
                 </button>
@@ -1099,7 +1171,7 @@ export default function App() {
                     togglePlay();
                   }}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
-                  title={isPlaying ? 'Pause' : 'Play'}
+                  title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                 >
                   {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />}
                 </button>
@@ -1113,13 +1185,12 @@ export default function App() {
                     handleNext();
                   }}
                   aria-label="Next"
-                  title="Next"
+                  title="Next (N)"
                 >
                   <SkipForward size={15} />
                 </button>
               </div>
               <div className="mini-progress-stack">
-                <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} />
                 <NeonProgressLine
                   compact
                   currentTime={currentTime}
@@ -1416,6 +1487,13 @@ export default function App() {
           })
         }
       />
+
+      {/* Subtle Volume Toast for Keyboard Shortcuts */}
+      {volumeToast && (
+        <div className="volume-toast" role="status" aria-live="polite">
+          <Volume2 size={14} /> {volumeToast}
+        </div>
+      )}
 
       <ErrorModal error={activeError} onClose={() => setActiveError(null)} />
       <DebugDrawer

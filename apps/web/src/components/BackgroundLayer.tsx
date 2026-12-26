@@ -9,12 +9,17 @@ interface Props {
 }
 
 /**
- * Calm, smooth background wallpaper layer.
- * Uses heavy exponential smoothing (lerp) so beats breathe gently instead of jittering.
- * Stays completely still when paused or when prefers-reduced-motion is enabled.
+ * Calm, smooth background wallpaper visualizer controlled by Wallpaper Beat mode:
+ * - 'off': completely still
+ * - 'subtle' (default): soft low-amplitude breathing pulse
+ * - 'dynamic': expressive smooth zoom + glow + blur breathe (no harsh jitter)
+ * Respects prefers-reduced-motion and stays completely still when paused.
  */
 export function BackgroundLayer({ appearance, wallpaperUrl, bass, isPlaying = false }: Props) {
   const { beatSync, wallpaper, backgroundStyle } = appearance;
+  const mode = beatSync.mode ?? (beatSync.enabled ? 'subtle' : 'off');
+  const intensity = Math.max(0, Math.min(100, beatSync.intensity ?? 55)) / 100;
+
   const [smoothEnergy, setSmoothEnergy] = useState(0);
   const currentRef = useRef(0);
   const targetRef = useRef(0);
@@ -23,15 +28,17 @@ export function BackgroundLayer({ appearance, wallpaperUrl, bass, isPlaying = fa
     typeof window !== 'undefined' &&
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-  targetRef.current = beatSync.enabled && isPlaying && !prefersReduced ? bass : 0;
+  const active = mode !== 'off' && isPlaying && !prefersReduced && intensity > 0;
+  targetRef.current = active ? bass * intensity : 0;
 
   useEffect(() => {
     let raf = 0;
     let lastEmit = 0;
     const tick = (ts: number) => {
       if (!document.hidden) {
-        // Heavy exponential smoothing for calm, liquid breathing
-        const factor = targetRef.current > currentRef.current ? 0.045 : 0.028;
+        const upFactor = mode === 'dynamic' ? 0.08 : 0.04;
+        const downFactor = mode === 'dynamic' ? 0.045 : 0.025;
+        const factor = targetRef.current > currentRef.current ? upFactor : downFactor;
         currentRef.current += (targetRef.current - currentRef.current) * factor;
         if (Math.abs(currentRef.current) < 0.002 && targetRef.current === 0) {
           currentRef.current = 0;
@@ -45,28 +52,21 @@ export function BackgroundLayer({ appearance, wallpaperUrl, bass, isPlaying = fa
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [mode]);
 
-  // Gentle low-amplitude breathing (no jarring X/Y shake!)
-  const scale =
-    beatSync.enabled && beatSync.zoom
-      ? 1 + smoothEnergy * 0.028 * Math.max(0.4, beatSync.zoomIntensity)
-      : 1;
+  const scaleAmp = mode === 'dynamic' ? 0.068 : 0.03;
+  const glowAmp = mode === 'dynamic' ? 0.2 : 0.07;
+  const blurAmp = mode === 'dynamic' ? 4.5 : 1.8;
 
-  const brightness =
-    beatSync.enabled && beatSync.glow
-      ? 1 + smoothEnergy * 0.08 * Math.max(0.4, beatSync.glowIntensity)
-      : 1;
-
-  const dynamicBlur =
-    wallpaper.blurPx +
-    (beatSync.enabled && beatSync.blurBreathe ? smoothEnergy * 2.5 * beatSync.blurIntensity : 0);
+  const scale = mode === 'off' ? 1 : 1 + smoothEnergy * scaleAmp;
+  const brightness = mode === 'off' ? 1 : 1 + smoothEnergy * glowAmp;
+  const dynamicBlur = wallpaper.blurPx + (mode === 'off' ? 0 : smoothEnergy * blurAmp);
 
   const wallpaperStyle: CSSProperties = {
     opacity: wallpaper.opacity,
-    transform: `scale(${scale.toFixed(4)})`,
+    transform: `translateZ(0) scale(${scale.toFixed(4)})`,
     filter: `brightness(${brightness.toFixed(3)}) blur(${dynamicBlur.toFixed(1)}px)`,
-    transition: 'transform 0.35s ease-out, filter 0.35s ease-out',
+    transition: 'transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), filter 0.3s ease-out',
   };
 
   return (
@@ -74,10 +74,11 @@ export function BackgroundLayer({ appearance, wallpaperUrl, bass, isPlaying = fa
       <div
         className={`bg-pattern mode-${backgroundStyle}`}
         style={{
-          transform: isPlaying && beatSync.enabled && !prefersReduced
-            ? `scale(${(1 + smoothEnergy * 0.018).toFixed(4)})`
-            : 'scale(1)',
-          transition: 'transform 0.6s ease-out',
+          transform:
+            mode !== 'off' && isPlaying && !prefersReduced
+              ? `translateZ(0) scale(${(1 + smoothEnergy * (scaleAmp * 0.65)).toFixed(4)})`
+              : 'translateZ(0) scale(1)',
+          transition: 'transform 0.5s cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       />
       {wallpaper.enabled && wallpaperUrl && (

@@ -864,27 +864,192 @@ button {
   height: 4px;
 }
 
-/* Mini player spectrum + clean 3-zone layout */
+/* Full-bleed Mini Player Spectrum & Clean 3-Zone Layering */
 .mini-progress-stack {
   position: relative;
   width: 100%;
   display: flex;
   align-items: center;
-  padding: 4px 0 2px;
 }
 
 .mini-spectrum-canvas {
   position: absolute;
-  inset: -14px 36px 2px 36px;
-  width: calc(100% - 72px);
-  height: 36px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   z-index: 0;
+  border-radius: inherit;
 }
 
-.mini-progress-stack .neon-progress-wrap {
+.mini-left,
+.mini-center,
+.mini-right {
   position: relative;
-  z-index: 1;
+  z-index: 10;
+}
+
+.mw-mini-player {
+  overflow: hidden;
+  transform: translateZ(0);
+  will-change: transform, opacity;
+}
+
+/* Max Liquid Glass Optimization (iPhone-style frosted glassmorphism) */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .mw-sidebar,
+  .mw-mini-player,
+  .mw-bottom-dock,
+  .settings-drawer,
+  .panel-card,
+  .media-card,
+  .recent-card,
+  .mix-card,
+  .lyrics-panel,
+  .np-queue-panel,
+  .search-suggest-dropdown,
+  .mini-popover {
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    box-shadow:
+      var(--shadow-card),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    transform: translateZ(0);
+  }
+}
+
+/* Smooth Spring-Like Micro-Transitions */
+@keyframes viewEnter {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes fullscreenEnter {
+  from { opacity: 0; transform: translate3d(0, 22px, 0) scale(0.975); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes panelReveal {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.99); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.view-enter {
+  animation: viewEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.view-enter-fullscreen {
+  animation: fullscreenEnter 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.np-queue-panel,
+.lyrics-panel,
+.search-suggest-dropdown {
+  animation: panelReveal 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.icon-btn:active,
+.pill-btn:active,
+.play-btn:active,
+.chip:active,
+.dock-nav-btn:active,
+.nav-item:active {
+  transform: scale(0.95);
+}
+
+.media-card:active,
+.recent-card:active,
+.mix-card:active {
+  transform: scale(0.985);
+}
+
+/* Temporary Keyboard Volume Toast */
+.volume-toast {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2000;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--bg-surface-strong);
+  border: 1px solid color-mix(in srgb, var(--bg-accent) 55%, rgba(255, 255, 255, 0.18));
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  pointer-events: none;
+  animation: panelReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Keyboard Shortcuts Legend */
+.shortcut-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.shortcut-row kbd {
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-base) 55%, transparent);
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--bg-accent);
+}
+
+/* App Info / About Footer Card in Settings */
+.app-info-card {
+  gap: 9px;
+  margin-top: 4px;
+  opacity: 0.94;
+}
+.app-info-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app-info-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  color: var(--bg-accent);
+  text-decoration: none;
+  transition: opacity 0.14s ease;
+}
+.app-info-link:hover {
+  opacity: 0.8;
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter,
+  .view-enter-fullscreen,
+  .np-queue-panel,
+  .lyrics-panel,
+  .search-suggest-dropdown,
+  .volume-toast,
+  .vinyl-disc.spinning,
+  .bg-pattern,
+  .skeleton-block {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 .np-transport-primary {
