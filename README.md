@@ -70,4 +70,20 @@ Create `services/api-router/.env` (Render) and `apps/web/.env` (Vercel) from `.e
 - **Frontend (Vercel):** Set root directory or build command to `npm run build --workspace=@have-n/shared && npm run build --workspace=@have-n/web`, output directory `apps/web/dist`, and set `VITE_API_BASE_URL=https://musicworm.onrender.com`.
 - **Backend (Render):** Build command `npm run build --workspace=@have-n/shared && npm run build --workspace=@have-n/api-router`, start command `npm run start --workspace=@have-n/api-router`.
 
+## Android APK Build
+**opplayer** uses Capacitor (`com.opplayer.app`) to bundle `apps/web/dist` locally inside a standalone Android APK—sharing the same Supabase login, synced library, and Render backend as the web app (no remote `server.url`, so it works cleanly on older Android 8+ devices).
+
+1. **One-time Supabase Auth setup:**
+   Add `com.opplayer.app://auth/callback` to **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs** so Google Sign-In returns to the app.
+2. **Build web bundle & sync Android project:**
+   ```bash
+   cd apps/web
+   npm run build:android
+   ```
+3. **Open in Android Studio & generate APK:**
+   ```bash
+   npx cap open android
+   ```
+   Wait for Gradle sync to finish, then select **Build → Build Bundle(s) / APK(s) → Build APK(s)** (debug) or **Build → Generate Signed Bundle / APK** (release).
+
 *(Internal workspace package scopes `@have-n/*` are intentionally kept intact for build compatibility.)*

@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   Playlist,
   RoomChatMessage,
@@ -166,9 +167,24 @@ export async function verifyEmailOtp(email: string, token: string): Promise<Auth
   return toAuthSession(data);
 }
 
+export const NATIVE_OAUTH_REDIRECT = 'com.opplayer.app://auth/callback';
+
+export function isNativePlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+export function getOAuthRedirectUrl(): string {
+  if (isNativePlatform()) return NATIVE_OAUTH_REDIRECT;
+  return window.location.origin;
+}
+
 export function startGoogleOAuth(): void {
   assertConfigured();
-  const redirectTo = window.location.origin + window.location.pathname;
+  const redirectTo = getOAuthRedirectUrl();
   const scope = 'https://www.googleapis.com/auth/youtube.readonly';
   const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(
     redirectTo,
@@ -176,13 +192,26 @@ export function startGoogleOAuth(): void {
   window.location.href = url;
 }
 
-/** Recovers session + Google provider_token returned in URL hash after OAuth redirect. */
-export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> {
-  if (!SUPABASE_CONFIGURED || typeof window === 'undefined') return null;
-  const hash = window.location.hash;
-  if (!hash || !hash.includes('access_token=')) return null;
+/** Recovers session + Google provider_token from an OAuth callback URL (web hash or native deep link). */
+export async function recoverOAuthSessionFromCallbackUrl(
+  rawUrl: string,
+): Promise<AuthSession | null> {
+  if (!SUPABASE_CONFIGURED || !rawUrl) return null;
 
-  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const hashIdx = rawUrl.indexOf('#');
+  const queryIdx = rawUrl.indexOf('?');
+  const hashPart = hashIdx >= 0 ? rawUrl.slice(hashIdx + 1) : '';
+  const queryPart =
+    queryIdx >= 0 ? rawUrl.slice(queryIdx + 1, hashIdx >= 0 ? hashIdx : undefined) : '';
+
+  const paramSource = hashPart.includes('access_token=')
+    ? hashPart
+    : queryPart.includes('access_token=')
+      ? queryPart
+      : '';
+  if (!paramSource) return null;
+
+  const params = new URLSearchParams(paramSource);
   const accessToken = params.get('access_token');
   const providerToken = params.get('provider_token') || undefined;
   const refreshToken = params.get('refresh_token') || undefined;
@@ -196,9 +225,6 @@ export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> 
   const user = (await res.json()) as SupabaseAuthResponse['user'];
   if (!user) return null;
 
-  // Clean hash tokens from URL
-  window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
-
   return toAuthSession({
     access_token: accessToken,
     provider_token: providerToken,
@@ -206,6 +232,19 @@ export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> 
     expires_in: expiresIn,
     user,
   });
+}
+
+/** Recovers session + Google provider_token returned in URL hash after OAuth redirect. */
+export async function recoverOAuthSessionFromUrl(): Promise<AuthSession | null> {
+  if (!SUPABASE_CONFIGURED || typeof window === 'undefined') return null;
+  if (!window.location.hash || !window.location.hash.includes('access_token=')) return null;
+
+  const oauthSession = await recoverOAuthSessionFromCallbackUrl(window.location.href);
+  if (!oauthSession) return null;
+
+  // Clean hash tokens from URL
+  window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+  return oauthSession;
 }
 
 export interface YouTubeInterests {

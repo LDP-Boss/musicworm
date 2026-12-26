@@ -20,5 +20,4 @@ apps/web/src-tauri/target
 Thumbs.db
 
 # Mobile
-apps/web/android
 apps/web/ios

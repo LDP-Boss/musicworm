@@ -67,6 +67,8 @@ import {
   setHapticsEnabled,
 } from './lib/haptics';
 import { loadWallpaperBlob, readJson, writeJson } from './lib/storage';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   type AuthSession,
   compensateDrift,
@@ -75,7 +77,9 @@ import {
   fetchYouTubeMusicInterests,
   generateRoomCode,
   ListenTogetherClient,
+  NATIVE_OAUTH_REDIRECT,
   pullCloudLibrary,
+  recoverOAuthSessionFromCallbackUrl,
   recoverOAuthSessionFromUrl,
   type RoomConnectionStatus,
   syncFavoriteToCloud,
@@ -481,6 +485,34 @@ export default function App() {
       }
     });
   }, []);
+
+  // Listen for Capacitor native deep-link OAuth callbacks (com.opplayer.app://auth/callback)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | undefined;
+
+    void CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      if (!url || !url.startsWith(NATIVE_OAUTH_REDIRECT)) return;
+      void recoverOAuthSessionFromCallbackUrl(url).then((oauthSession) => {
+        if (!oauthSession || disposed) return;
+        setSession(oauthSession);
+        void syncFromCloud(oauthSession);
+        void loadYouTubePersonalization(oauthSession);
+      });
+    }).then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeListener = () => handle.remove();
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (removeListener) void removeListener();
+    };
+  }, [syncFromCloud, loadYouTubePersonalization]);
 
   const applyAppearanceToDom = useCallback(
     (appCfg: AppearanceSettings, track: Track | null) => {
