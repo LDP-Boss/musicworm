@@ -406,6 +406,45 @@ export async function syncRecentlyPlayedToCloud(
   }
 }
 
+export async function syncPlaylistToCloud(
+  session: AuthSession,
+  playlist: Playlist,
+): Promise<void> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return;
+  const headers = authHeaders(session.accessToken);
+  try {
+    await fetch(`${SUPABASE_URL}/rest/v1/playlists?on_conflict=id`, {
+      method: 'POST',
+      headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        id: playlist.id,
+        user_id: session.userId,
+        name: playlist.name,
+        description: playlist.description ?? null,
+        updated_at: playlist.updatedAt,
+      }),
+    });
+  } catch {
+    // keep local state intact
+  }
+}
+
+export async function deletePlaylistFromCloud(
+  session: AuthSession,
+  playlistId: string,
+): Promise<void> {
+  if (!SUPABASE_CONFIGURED || session.mode !== 'supabase' || !session.accessToken) return;
+  const headers = authHeaders(session.accessToken);
+  try {
+    await fetch(
+      `${SUPABASE_URL}/rest/v1/playlists?user_id=eq.${session.userId}&id=eq.${encodeURIComponent(playlistId)}`,
+      { method: 'DELETE', headers },
+    );
+  } catch {
+    // keep local state intact
+  }
+}
+
 /**
  * Listen Together Cross-Device Sync Client
  * Uses the live backend API_BASE (https://musicworm.onrender.com in prod)

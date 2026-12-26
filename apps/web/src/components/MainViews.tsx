@@ -12,12 +12,14 @@ import {
   ListMusic,
   Loader2,
   Pause,
+  Pencil,
   Play,
   Plus,
   Radio,
   RefreshCw,
   Search,
   Send,
+  Shuffle,
   Sparkles,
   Trash2,
   Users,
@@ -854,10 +856,13 @@ export function LibraryView({
   localTracks,
   downloads,
   onPlayTrack,
+  onPlayQueue,
   onToggleFavorite,
   onCreatePlaylist,
+  onRenamePlaylist,
   onDeletePlaylist,
   onAddTrackToPlaylist,
+  onRemoveTrackFromPlaylist,
   onAddLocalTracks,
   onUpdateLocalTrack,
   onToggleDownloadPause,
@@ -869,10 +874,13 @@ export function LibraryView({
   localTracks: Track[];
   downloads: DownloadItem[];
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
+  onPlayQueue: (tracks: Track[], shuffle?: boolean) => void;
   onToggleFavorite: (t: Track) => void;
   onCreatePlaylist: (name: string) => void;
+  onRenamePlaylist: (id: string, name: string) => void;
   onDeletePlaylist: (id: string) => void;
   onAddTrackToPlaylist: (playlistId: string, track: Track) => void;
+  onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   onAddLocalTracks: (tracks: Track[]) => void;
   onUpdateLocalTrack: (id: string, patch: Partial<Track>) => void;
   onToggleDownloadPause: (id: string) => void;
@@ -880,6 +888,9 @@ export function LibraryView({
 }) {
   const [subTab, setSubTab] = useState<'favorites' | 'playlists' | 'local' | 'downloads'>('favorites');
   const [newPlName, setNewPlName] = useState('');
+  const [editingPlId, setEditingPlId] = useState<string | null>(null);
+  const [editingPlName, setEditingPlName] = useState('');
+  const [expandedPlId, setExpandedPlId] = useState<string | null>(null);
   const [fixingId, setFixingId] = useState<string | null>(null);
   const localInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -945,9 +956,35 @@ export function LibraryView({
 
       {subTab === 'favorites' && (
         <div className="panel-card">
+          {favorites.length > 0 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="pill-btn accent"
+                style={{ height: 34, fontSize: '0.78rem' }}
+                onClick={() => {
+                  hapticMedium();
+                  onPlayQueue(favorites, false);
+                }}
+              >
+                <Play size={14} fill="currentColor" /> Play All ({favorites.length})
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ height: 34, fontSize: '0.78rem' }}
+                onClick={() => {
+                  hapticMedium();
+                  onPlayQueue(favorites, true);
+                }}
+              >
+                <Shuffle size={14} /> Shuffle
+              </button>
+            </div>
+          )}
           {favorites.length === 0 ? (
             <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.86rem' }}>
-              No favorites yet. Tap the heart icon on any track to collect it here.
+              No liked songs yet. Tap the heart icon on any track to collect it here.
             </p>
           ) : (
             favorites.map((t) => (
@@ -977,6 +1014,12 @@ export function LibraryView({
               placeholder="Create custom playlist (e.g. Late Night Tollywood)"
               value={newPlName}
               onChange={(e) => setNewPlName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newPlName.trim()) {
+                  onCreatePlaylist(newPlName.trim());
+                  setNewPlName('');
+                }
+              }}
             />
             <button
               type="button"
@@ -990,28 +1033,146 @@ export function LibraryView({
               <Plus size={14} /> Create
             </button>
           </div>
-          {playlists.map((pl) => (
-            <div key={pl.id} className="track-row" style={{ justifyContent: 'space-between' }}>
-              <div className="track-row-info">
-                <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <ListMusic size={15} /> {pl.name}
-                </strong>
-                <span>{pl.trackIds.length} tracks</span>
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {currentTrack && (
-                  <button type="button" className="chip" onClick={() => onAddTrackToPlaylist(pl.id, currentTrack)}>
-                    + Add Current
-                  </button>
-                )}
-                {!pl.isSystem && (
-                  <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onDeletePlaylist(pl.id)}>
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
+          {playlists.length === 0 ? (
+            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+              No playlists yet. Create one above to organize your favorite tracks.
+            </p>
+          ) : (
+            playlists.map((pl) => {
+              const isEditing = editingPlId === pl.id;
+              const isExpanded = expandedPlId === pl.id;
+              const plTracks = pl.tracks ?? [];
+              return (
+                <div key={pl.id} className="track-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div
+                      className="track-row-info"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setExpandedPlId(isExpanded ? null : pl.id)}
+                    >
+                      {isEditing ? (
+                        <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                          <input
+                            className="field-input"
+                            style={{ padding: '5px 9px', fontSize: '0.82rem' }}
+                            value={editingPlName}
+                            autoFocus
+                            onChange={(e) => setEditingPlName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && editingPlName.trim()) {
+                                onRenamePlaylist(pl.id, editingPlName.trim());
+                                setEditingPlId(null);
+                              } else if (e.key === 'Escape') {
+                                setEditingPlId(null);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="icon-btn active"
+                            style={{ width: 28, height: 28 }}
+                            onClick={() => {
+                              if (editingPlName.trim()) onRenamePlaylist(pl.id, editingPlName.trim());
+                              setEditingPlId(null);
+                            }}
+                            title="Save name"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 28, height: 28 }}
+                            onClick={() => setEditingPlId(null)}
+                            title="Cancel"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <ListMusic size={15} /> {pl.name}
+                          </strong>
+                          <span>{Math.max(pl.trackIds.length, plTracks.length)} tracks · Click to {isExpanded ? 'hide' : 'view'}</span>
+                        </>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {plTracks.length > 0 && (
+                        <button
+                          type="button"
+                          className="chip active"
+                          onClick={() => {
+                            hapticMedium();
+                            onPlayQueue(plTracks, false);
+                          }}
+                        >
+                          <Play size={11} fill="currentColor" /> Play
+                        </button>
+                      )}
+                      {currentTrack && (
+                        <button type="button" className="chip" onClick={() => onAddTrackToPlaylist(pl.id, currentTrack)}>
+                          + Current
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 30, height: 30 }}
+                        title="Rename playlist"
+                        onClick={() => {
+                          setEditingPlId(pl.id);
+                          setEditingPlName(pl.name);
+                        }}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      {!pl.isSystem && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 30, height: 30 }}
+                          title="Delete playlist"
+                          onClick={() => onDeletePlaylist(pl.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {isExpanded && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-color)' }}>
+                      {plTracks.length === 0 ? (
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                          No tracks saved yet. Use + Current or the Add to Playlist menu on any song.
+                        </span>
+                      ) : (
+                        plTracks.map((tr) => (
+                          <div key={tr.id} className="track-row" style={{ padding: '6px 8px' }}>
+                            <img src={tr.artworkUrl} alt={tr.title} style={{ width: 34, height: 34 }} />
+                            <div className="track-row-info" onClick={() => onPlayTrack(tr, false)} style={{ cursor: 'pointer' }}>
+                              <strong style={{ fontSize: '0.82rem' }}>{tr.title}</strong>
+                              <span style={{ fontSize: '0.7rem' }}>{tr.artist}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 26, height: 26 }}
+                              title="Remove from playlist"
+                              onClick={() => onRemoveTrackFromPlaylist(pl.id, tr.id)}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       )}
 

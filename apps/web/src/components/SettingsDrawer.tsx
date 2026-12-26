@@ -112,6 +112,8 @@ interface Props {
   onSyncLibraryNow: () => void;
   hapticsEnabled: boolean;
   onToggleHaptics: (enabled: boolean) => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onTriggerErrorTest: () => void;
 }
 
@@ -1254,6 +1256,19 @@ export function SettingsDrawer(props: Props) {
               <strong style={{ fontFamily: 'var(--font-display)', fontSize: '0.96rem' }}>opplayer</strong>
               <span className="badge muted">v1.0.0</span>
             </div>
+            {props.canInstallPwa && props.onInstallPwa && (
+              <button
+                type="button"
+                className="pill-btn accent"
+                style={{ alignSelf: 'flex-start', height: 34, fontSize: '0.78rem' }}
+                onClick={() => {
+                  hapticDouble();
+                  props.onInstallPwa?.();
+                }}
+              >
+                <Download size={14} /> Install opplayer
+              </button>
+            )}
             <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
               Created by <strong>LDP</strong>
             </div>

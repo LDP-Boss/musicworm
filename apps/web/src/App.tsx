@@ -71,6 +71,7 @@ import {
   type AuthSession,
   compensateDrift,
   createGuestSession,
+  deletePlaylistFromCloud,
   fetchYouTubeMusicInterests,
   generateRoomCode,
   ListenTogetherClient,
@@ -78,6 +79,7 @@ import {
   recoverOAuthSessionFromUrl,
   type RoomConnectionStatus,
   syncFavoriteToCloud,
+  syncPlaylistToCloud,
   syncRecentlyPlayedToCloud,
 } from './lib/supabase';
 
@@ -287,6 +289,14 @@ export default function App() {
   const [repeat, setRepeat] = useState<boolean>(() => initState?.repeat ?? false);
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [installPromptEvent, setInstallPromptEvent] = useState<
+    (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }) | null
+  >(null);
+  const [isStandalone, setIsStandalone] = useState(() =>
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((window.navigator as unknown as { standalone?: boolean }).standalone)),
+  );
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
   const [audioStats, setAudioStats] = useState<AudioFrameStats>({
@@ -402,6 +412,26 @@ export default function App() {
     };
     window.addEventListener('opplayer:update-available', onUpdate);
     return () => window.removeEventListener('opplayer:update-available', onUpdate);
+  }, []);
+
+  // Capture browser PWA install prompt (beforeinstallprompt)
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(
+        e as Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> },
+      );
+    };
+    const onAppInstalled = () => {
+      setInstallPromptEvent(null);
+      setIsStandalone(true);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
   }, []);
 
   // Save playback state immediately on beforeunload & visibilitychange (and periodically while playing)
@@ -1257,32 +1287,69 @@ export default function App() {
                 localTracks={localTracks}
                 downloads={downloads}
                 onPlayTrack={playTrackNow}
+                onPlayQueue={(tracks, shouldShuffle) => {
+                  const list = shouldShuffle ? shuffleList(tracks) : tracks;
+                  playMixNow(list);
+                }}
                 onToggleFavorite={toggleFavorite}
                 onCreatePlaylist={(name) => {
                   hapticDouble();
-                  setPlaylists((prev) => [
-                    ...prev,
-                    {
-                      id: `pl-${Date.now()}`,
-                      name,
-                      trackIds: [],
-                      createdAt: new Date().toISOString(),
-                      updatedAt: new Date().toISOString(),
-                    },
-                  ]);
+                  const nextPl: Playlist = {
+                    id: `pl-${Date.now()}`,
+                    name,
+                    trackIds: [],
+                    tracks: [],
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  };
+                  setPlaylists((prev) => [...prev, nextPl]);
+                  if (session.mode === 'supabase') void syncPlaylistToCloud(session, nextPl);
+                }}
+                onRenamePlaylist={(id, name) => {
+                  hapticLight();
+                  setPlaylists((prev) =>
+                    prev.map((p) => {
+                      if (p.id !== id) return p;
+                      const updated = { ...p, name, updatedAt: new Date().toISOString() };
+                      if (session.mode === 'supabase') void syncPlaylistToCloud(session, updated);
+                      return updated;
+                    }),
+                  );
                 }}
                 onDeletePlaylist={(id) => {
                   hapticLight();
                   setPlaylists((prev) => prev.filter((p) => p.id !== id));
+                  if (session.mode === 'supabase') void deletePlaylistFromCloud(session, id);
                 }}
                 onAddTrackToPlaylist={(playlistId, track) => {
                   hapticDouble();
                   setPlaylists((prev) =>
-                    prev.map((p) =>
-                      p.id === playlistId && !p.trackIds.includes(track.id)
-                        ? { ...p, trackIds: [...p.trackIds, track.id], updatedAt: new Date().toISOString() }
-                        : p,
-                    ),
+                    prev.map((p) => {
+                      if (p.id !== playlistId || p.trackIds.includes(track.id)) return p;
+                      const updated: Playlist = {
+                        ...p,
+                        trackIds: [...p.trackIds, track.id],
+                        tracks: [...(p.tracks ?? []), track],
+                        updatedAt: new Date().toISOString(),
+                      };
+                      if (session.mode === 'supabase') void syncPlaylistToCloud(session, updated);
+                      return updated;
+                    }),
+                  );
+                  showVolumeToast('Added to playlist');
+                }}
+                onRemoveTrackFromPlaylist={(playlistId, trackId) => {
+                  hapticLight();
+                  setPlaylists((prev) =>
+                    prev.map((p) => {
+                      if (p.id !== playlistId) return p;
+                      return {
+                        ...p,
+                        trackIds: p.trackIds.filter((id) => id !== trackId),
+                        tracks: (p.tracks ?? []).filter((t) => t.id !== trackId),
+                        updatedAt: new Date().toISOString(),
+                      };
+                    }),
                   );
                 }}
                 onAddLocalTracks={(tracks) => {
@@ -1612,6 +1679,9 @@ export default function App() {
                               trackIds: exists
                                 ? p.trackIds.filter((id) => id !== currentTrack.id)
                                 : [...p.trackIds, currentTrack.id],
+                              tracks: exists
+                                ? (p.tracks ?? []).filter((tr) => tr.id !== currentTrack.id)
+                                : [...(p.tracks ?? []), currentTrack],
                               updatedAt: new Date().toISOString(),
                             }
                           : p,
@@ -1740,6 +1810,11 @@ export default function App() {
         onToggleHaptics={(enabled) => {
           setHapticsEnabledState(enabled);
           setHapticsEnabled(enabled);
+        }}
+        canInstallPwa={Boolean(installPromptEvent) && !isStandalone}
+        onInstallPwa={() => {
+          if (!installPromptEvent) return;
+          void installPromptEvent.prompt().then(() => setInstallPromptEvent(null));
         }}
         onTriggerErrorTest={() =>
           setActiveError({
