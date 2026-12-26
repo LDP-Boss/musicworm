@@ -150,52 +150,121 @@ export async function fetchYouTubeMusic(query: string, limit = 10): Promise<Trac
   }
 }
 
+/**
+ * Strips noisy YouTube / video metadata suffixes so title lookups match JioSaavn accurately.
+ * e.g. "Ruku Ruku Rukmini - Video Song | Alias Rukmini..." -> "Ruku Ruku Rukmini"
+ */
+export function cleanTrackTitleForLookup(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .split('|')[0]
+    .split('#')[0]
+    .replace(
+      /[\[(][^\]\)]*(official|video|audio|lyric|lyrics|lyrical|4k|hd|uhd|full song|promo|teaser|trailer|status|whatsapp|song|music video|visualizer|remastered|jukebox|ost|bgm|ft\.|feat\.)[^\]\)]*[\])]/gi,
+      ' ',
+    )
+    .replace(
+      /\s[-–—]\s*(official|full|video|audio|lyric|lyrical|music|promo|teaser|4k|hd|song).*$/i,
+      '',
+    )
+    .replace(
+      /\s+(official\s+video|video\s+song|lyrical\s+video|full\s+video\s+song|full\s+song|official\s+audio|audio\s+song|music\s+video)$/i,
+      '',
+    )
+    .replace(/["'`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanArtistForLookup(raw: string): string {
+  return raw
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(
+      /\s*(official|vevo|music|records|entertainment|audio|t-series|aditya\s+music|lahari\s+music|sony\s+music|saregama|zee\s+music).*$/i,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export async function resolveTrackStream(track: Track): Promise<Track> {
   const normalized = normalizeTrack(track);
   if (normalized.source === 'local' || normalized.streamUrl) {
     return normalized;
   }
 
-  // 1. Try /stream endpoint
+  const cleanedTitle = cleanTrackTitleForLookup(normalized.title);
+  const cleanedArtist = cleanArtistForLookup(normalized.artist);
+
+  // 1. Try backend /stream endpoint (handles YouTube -> JioSaavn resolution server-side)
   try {
-    const res = await fetchJsonWithLog<{ streamUrl?: string | null }>(
-      `/stream?id=${encodeURIComponent(normalized.sourceId || normalized.id)}`,
-      { timeoutMs: 7000 },
+    const params = new URLSearchParams({
+      id: normalized.sourceId || normalized.id,
+      source: normalized.source,
+      title: cleanedTitle || normalized.title,
+      artist: cleanedArtist,
+    });
+    const res = await fetchJsonWithLog<{ streamUrl?: string | null; duration?: number }>(
+      `/stream?${params.toString()}`,
+      { timeoutMs: 8500 },
     );
     if (res.streamUrl) {
       return {
         ...normalized,
         streamUrl: normalizeStreamUrl(res.streamUrl),
+        duration: normalized.duration || res.duration || 0,
         isDemoSynth: false,
       };
     }
   } catch {
-    // Continue to /search resolution
+    // Continue to client-side /search JioSaavn fallback
   }
 
-  // 2. Fallback: search by title + artist for a real playable stream
-  try {
-    const lookup = `${normalized.title} ${normalized.artist}`.trim();
-    const res = await fetchJsonWithLog<SearchResponse>(
-      `/search?q=${encodeURIComponent(lookup)}&limit=8`,
-      { timeoutMs: 8500 },
-    );
-    const titleLower = normalized.title.toLowerCase();
-    const playable = (res.results ?? [])
-      .filter((t) => !t.isDemoSynth && t.source !== 'demo')
-      .map(normalizeTrack)
-      .filter((t) => Boolean(t.streamUrl));
-    const match = playable.find((t) => t.title.toLowerCase() === titleLower) ?? playable[0];
-    if (match?.streamUrl) {
-      return {
-        ...normalized,
-        streamUrl: match.streamUrl,
-        duration: normalized.duration || match.duration,
-        isDemoSynth: false,
-      };
+  // 2. Fallback: search directly using cleaned YouTube title (preferring JioSaavn playable streams)
+  const queries = [
+    cleanedTitle,
+    `${cleanedTitle} ${cleanedArtist}`.trim(),
+  ].filter((q, idx, arr) => q.length >= 2 && arr.indexOf(q) === idx);
+
+  for (const q of queries) {
+    try {
+      const res = await fetchJsonWithLog<SearchResponse>(
+        `/search?q=${encodeURIComponent(q)}&limit=10`,
+        { timeoutMs: 8500 },
+      );
+      const titleLower = cleanedTitle.toLowerCase();
+      const playable = (res.results ?? [])
+        .filter((t) => !t.isDemoSynth && t.source !== 'demo')
+        .map(normalizeTrack)
+        .filter((t) => Boolean(t.streamUrl));
+
+      if (playable.length) {
+        const jioPool = playable.filter((t) => t.source === 'jiosaavn');
+        const pool = jioPool.length ? jioPool : playable;
+        const match =
+          pool.find((t) => t.title.toLowerCase() === titleLower) ??
+          pool.find(
+            (t) =>
+              titleLower.length >= 3 &&
+              (t.title.toLowerCase().includes(titleLower) ||
+                titleLower.includes(t.title.toLowerCase())),
+          ) ??
+          pool[0];
+
+        if (match?.streamUrl) {
+          return {
+            ...normalized,
+            streamUrl: match.streamUrl,
+            duration: normalized.duration || match.duration,
+            isDemoSynth: false,
+          };
+        }
+      }
+    } catch {
+      // try next query
     }
-  } catch {
-    // No live stream resolved
   }
 
   return normalized;

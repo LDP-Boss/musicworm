@@ -170,10 +170,42 @@ app.get('/youtube-music', async (c) => {
   });
 });
 
+function cleanTrackTitle(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    // Strip pipe / hashtag segments (e.g. "| Video Song | Nithiin...")
+    .split('|')[0]
+    .split('#')[0]
+    // Strip bracketed noise tags
+    .replace(/[\[(][^\]\)]*(official|video|audio|lyric|lyrics|lyrical|4k|hd|uhd|full song|promo|teaser|trailer|status|whatsapp|song|music video|visualizer|remastered|jukebox|ost|bgm|ft\.|feat\.)[^\]\)]*[\])]/gi, ' ')
+    // Strip trailing hyphenated noise (e.g. "- Video Song", "- Official Audio")
+    .replace(/\s[-–—]\s*(official|full|video|audio|lyric|lyrical|music|promo|teaser|4k|hd|song).*$/i, '')
+    // Strip standalone trailing noise words
+    .replace(/\s+(official\s+video|video\s+song|lyrical\s+video|full\s+video\s+song|full\s+song|official\s+audio|audio\s+song|music\s+video)$/i, '')
+    .replace(/["'`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanArtistName(raw: string): string {
+  return raw
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/\s*(official|vevo|music|records|entertainment|audio|t-series|aditya\s+music|lahari\s+music|sony\s+music|saregama|zee\s+music).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // Stream URL resolver — ensures CORS-safe audio compatible with crossOrigin="anonymous"
+// Also resolves YouTube (metadata-only) tracks to playable JioSaavn streams.
 app.get('/stream', async (c) => {
   const trackId = c.req.query('id') || '';
   const rawUrl = c.req.query('url') || '';
+  const source = (c.req.query('source') || '').toLowerCase();
+  const title = (c.req.query('title') || '').trim();
+  const artist = (c.req.query('artist') || '').trim();
+
   if (rawUrl) {
     return c.json({
       trackId,
@@ -182,6 +214,50 @@ app.get('/stream', async (c) => {
       acceptRanges: true,
     });
   }
+
+  // YouTube Data API v3 only returns metadata; resolve matching JioSaavn playable stream
+  if (title && (source === 'youtube' || trackId.startsWith('yt-') || !source)) {
+    const cleanedTitle = cleanTrackTitle(title);
+    const cleanedArtist = cleanArtistName(artist);
+    const queries = [
+      `${cleanedTitle} ${cleanedArtist}`.trim(),
+      cleanedTitle,
+      title.split('|')[0].trim(),
+    ].filter((q, idx, arr) => q.length >= 2 && arr.indexOf(q) === idx);
+
+    for (const q of queries) {
+      try {
+        const matches = await searchJioSaavn(q, 5);
+        const playable = matches.filter((m) => Boolean(m.streamUrl));
+        if (playable.length) {
+          const titleLower = cleanedTitle.toLowerCase();
+          const best =
+            playable.find((m) => m.title.toLowerCase() === titleLower) ??
+            playable.find(
+              (m) =>
+                titleLower.length >= 3 &&
+                (m.title.toLowerCase().includes(titleLower) ||
+                  titleLower.includes(m.title.toLowerCase())),
+            ) ??
+            playable[0];
+          return c.json({
+            trackId,
+            resolvedFrom: source || 'youtube',
+            resolvedSource: 'jiosaavn',
+            resolvedTitle: best.title,
+            resolvedArtist: best.artist,
+            duration: best.duration,
+            streamUrl: best.streamUrl,
+            corsMode: 'anonymous',
+            acceptRanges: true,
+          });
+        }
+      } catch {
+        // try next cleaned query
+      }
+    }
+  }
+
   const demo = FALLBACK_CATALOG.find((t) => t.id === trackId);
   if (demo) {
     return c.json({
