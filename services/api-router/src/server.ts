@@ -83,7 +83,7 @@ app.get('/search', async (c) => {
   const start = Date.now();
   const q = (c.req.query('q') || '').trim();
   const limit = Math.min(25, Math.max(1, Number(c.req.query('limit') || 15)));
-  const cacheKey = `search:yt:${q.toLowerCase()}:${limit}`;
+  const cacheKey = `search:jio-v2:${q.toLowerCase()}:${limit}`;
   const cached = cache.get<SearchResponse>(cacheKey);
   if (cached) {
     c.header('X-Cache', 'HIT');
@@ -113,21 +113,22 @@ app.get('/search', async (c) => {
   };
 
   if (q) {
+    // JioSaavn is primary because its results include playable streams and album metadata.
     try {
-      const yt = await searchYouTubeMusic(q, limit);
-      allTracks.push(...yt);
+      const jio = await searchJioSaavn(q, Math.min(25, limit));
+      allTracks.push(...jio);
     } catch (err) {
-      warnings.push(`YouTube unavailable: ${(err as Error)?.message ?? 'unconfigured'}`);
+      warnings.push(`JioSaavn unavailable: ${(err as Error)?.message ?? 'offline'}`);
     }
 
-    // Safety fallback only when YouTube returns zero results (missing key / quota hit)
+    // YouTube is a metadata-only fallback when JioSaavn returns no results.
     if (allTracks.length === 0) {
       try {
-        const jio = await searchJioSaavn(q, Math.min(10, limit));
-        allTracks.push(...jio);
-        if (jio.length) warnings.push('YouTube quota/key unavailable — using fallback audio catalog.');
+        const yt = await searchYouTubeMusic(q, limit);
+        allTracks.push(...yt);
+        if (yt.length) warnings.push('JioSaavn unavailable — using YouTube metadata fallback.');
       } catch (err) {
-        warnings.push(`Fallback catalog unavailable: ${(err as Error)?.message ?? 'offline'}`);
+        warnings.push(`YouTube fallback unavailable: ${(err as Error)?.message ?? 'unconfigured'}`);
       }
     }
   }
@@ -148,10 +149,8 @@ app.get('/search', async (c) => {
 
   if (results.length > 0) {
     cache.set(cacheKey, payload, 10 * 60 * 1000);
-    // Persist real YouTube results in Supabase for 24h to conserve YouTube API quota
-    if (sources.youtube > 0) {
-      void setSupabaseCache(cacheKey, payload, DAY_MS);
-    }
+    // Cache playable JioSaavn results for six hours; keep metadata-only fallback shorter.
+    void setSupabaseCache(cacheKey, payload, sources.jiosaavn > 0 ? 6 * HOUR_MS : 30 * 60 * 1000);
   }
   c.header('X-Cache', 'MISS');
   c.header('X-Latency-Ms', String(Date.now() - start));
@@ -256,13 +255,13 @@ app.get('/stream', async (c) => {
           }
         }
         // If we already found a very high-confidence match, return immediately (lower lag!)
-        if (bestCandidate && bestScore >= 72) break;
+        if (bestCandidate && bestScore >= 82) break;
       } catch {
         // try next cleaned query
       }
     }
 
-    if (bestCandidate?.streamUrl && bestScore >= 20) {
+    if (bestCandidate?.streamUrl && bestScore >= 65) {
       const resolvedPayload = {
         trackId,
         resolvedFrom: source || 'youtube',
@@ -371,10 +370,33 @@ app.get('/lyrics', async (c) => {
     return c.json({ ...(cached as object), cached: true });
   }
 
-  const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId);
-  cache.set(cacheKey, lyrics, 60 * 60 * 1000);
-  c.header('X-Cache', 'MISS');
-  return c.json({ ...lyrics, cached: false });
+  // Check persistent cache before contacting public lyrics providers.
+  const dbCached = await getSupabaseCache<Record<string, unknown>>(cacheKey);
+  if (dbCached && Array.isArray(dbCached.lines)) {
+    cache.set(cacheKey, dbCached, 60 * 60 * 1000);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ ...dbCached, cached: true });
+  }
+
+  try {
+    const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId);
+    cache.set(cacheKey, lyrics, 60 * 60 * 1000);
+    // Keep real provider results longer; demo/no-result responses are short-lived.
+    const ttl = lyrics.source === 'lrclib' ? 7 * DAY_MS : 30 * 60 * 1000;
+    if (lyrics.source === 'lrclib') void setSupabaseCache(cacheKey, lyrics, ttl);
+    c.header('X-Cache', 'MISS');
+    return c.json({ ...lyrics, cached: false });
+  } catch (err) {
+    return c.json({
+      trackId,
+      title,
+      artist,
+      source: 'none',
+      synced: false,
+      lines: [],
+      error: 'Lyrics provider temporarily unavailable',
+    }, 502);
+  }
 });
 
 // Autoplay Radio (Last.fm similar + JioSaavn radio, deduplicated)
