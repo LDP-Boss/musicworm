@@ -371,10 +371,33 @@ app.get('/lyrics', async (c) => {
     return c.json({ ...(cached as object), cached: true });
   }
 
-  const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId);
-  cache.set(cacheKey, lyrics, 60 * 60 * 1000);
-  c.header('X-Cache', 'MISS');
-  return c.json({ ...lyrics, cached: false });
+  // Check persistent cache before contacting public lyrics providers.
+  const dbCached = await getSupabaseCache<Record<string, unknown>>(cacheKey);
+  if (dbCached && Array.isArray(dbCached.lines)) {
+    cache.set(cacheKey, dbCached, 60 * 60 * 1000);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ ...dbCached, cached: true });
+  }
+
+  try {
+    const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId);
+    cache.set(cacheKey, lyrics, 60 * 60 * 1000);
+    // Keep real provider results longer; demo/no-result responses are short-lived.
+    const ttl = lyrics.source === 'lrclib' ? 7 * DAY_MS : 30 * 60 * 1000;
+    if (lyrics.source === 'lrclib') void setSupabaseCache(cacheKey, lyrics, ttl);
+    c.header('X-Cache', 'MISS');
+    return c.json({ ...lyrics, cached: false });
+  } catch (err) {
+    return c.json({
+      trackId,
+      title,
+      artist,
+      source: 'none',
+      synced: false,
+      lines: [],
+      error: 'Lyrics provider temporarily unavailable',
+    }, 502);
+  }
 });
 
 // Autoplay Radio (Last.fm similar + JioSaavn radio, deduplicated)
