@@ -49,7 +49,7 @@ function transliterateTelugu(value: string): string {
       output += TELUGU_CONSONANTS[char];
       const next = chars[i + 1];
 
-      if (TELUGU_VOWEL_SIGNS[next]) {
+      if (next !== undefined && TELUGU_VOWEL_SIGNS[next]) {
         output += TELUGU_VOWEL_SIGNS[next];
         i++;
       } else if (next === '్') {
