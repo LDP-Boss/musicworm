@@ -34,12 +34,15 @@ import {
 import type { LyricsResponse, PlayerStyle, Track } from '@have-n/shared';
 import type { AudioFrameStats } from '../lib/audioEngine';
 import type { ArtworkPalette } from '../lib/colorSync';
+import { cleanArtistLabel, cleanSongTitle } from '../lib/format';
 import { hapticLight, hapticMedium } from '../lib/haptics';
 import { formatTime } from '../lib/storage';
 import { LyricsPanel } from './LyricsPanel';
+import { NeonProgressLine } from './NeonProgressLine';
 
 interface Props {
   styleMode?: PlayerStyle;
+  liteMode?: boolean;
   playingFromLabel?: string;
   track: Track | null;
   queue: Track[];
@@ -90,6 +93,8 @@ type StagePanel = 'art' | 'lyrics' | 'queue';
 
 export function NowPlayingView(props: Props) {
   const {
+    styleMode = 'classic-glow',
+    liteMode = false,
     track,
     queue,
     queueIndex,
@@ -114,9 +119,14 @@ export function NowPlayingView(props: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
-  const touchStartXRef = useRef<number | null>(null);
+
+  // Drag / Swipe state for Stack Player & Carousel
+  const [dragX, setDragX] = useState(0);
+  const [isDraggingCard, setIsDraggingCard] = useState(false);
+  const [exitDir, setExitDir] = useState<'left' | 'right' | null>(null);
+  const pointerStartXRef = useRef<number | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
+  const draggingProgressRef = useRef(false);
 
   const duration = Math.max(1, props.durationSec || track?.duration || 1);
   const pct = Math.max(0, Math.min(100, (currentTime / duration) * 100));
@@ -124,10 +134,30 @@ export function NowPlayingView(props: Props) {
 
   const prevTrack = queue.length > 1 ? queue[(queueIndex - 1 + queue.length) % queue.length] : null;
   const nextTrack = queue.length > 1 ? queue[(queueIndex + 1) % queue.length] : null;
+  const upcomingStack =
+    queue.length > 1
+      ? [1, 2, 3]
+          .filter((offset) => offset < queue.length)
+          .map((offset) => ({
+            offset,
+            track: queue[(queueIndex + offset) % queue.length],
+          }))
+          .reverse()
+      : [];
 
-  const artScale = beatSyncEnabled && isPlaying ? 1 + Math.min(0.035, audioStats.bass * 0.038) : 1;
+  const allowMotion = beatSyncEnabled && !liteMode;
+  const artScale = allowMotion && isPlaying ? 1 + Math.min(0.038, audioStats.bass * 0.042) : 1;
   const glowPrimary = palette?.primary || '#7dd3fc';
   const glowSecondary = palette?.secondary || '#6366f1';
+
+  const displayTitle = track ? cleanSongTitle(track.title) : '';
+  const displayArtist = track ? cleanArtistLabel(track.artist) : '';
+
+  const useNeonProgress =
+    styleMode === 'immersive-full-bleed' ||
+    styleMode === 'spinning-vinyl' ||
+    styleMode === 'minimal-card' ||
+    styleMode === 'lyric-focus';
 
   const seekFromClientX = (clientX: number) => {
     const el = progressBarRef.current;
@@ -137,13 +167,52 @@ export function NowPlayingView(props: Props) {
     props.onSeek(ratio * duration);
   };
 
+  const triggerSwipeAction = (dir: 'left' | 'right') => {
+    setExitDir(dir);
+    setIsDraggingCard(false);
+    hapticMedium();
+    window.setTimeout(() => {
+      if (dir === 'left') props.onNext();
+      else props.onPrev();
+      setExitDir(null);
+      setDragX(0);
+    }, 180);
+  };
+
+  const handleCardPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stagePanel !== 'art' || queue.length < 2) return;
+    pointerStartXRef.current = e.clientX;
+    setIsDraggingCard(true);
+    setExitDir(null);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleCardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pointerStartXRef.current === null || !isDraggingCard) return;
+    setDragX(e.clientX - pointerStartXRef.current);
+  };
+
+  const handleCardPointerUp = () => {
+    if (pointerStartXRef.current === null) return;
+    const dx = dragX;
+    pointerStartXRef.current = null;
+    if (dx < -78) {
+      triggerSwipeAction('left');
+    } else if (dx > 78) {
+      triggerSwipeAction('right');
+    } else {
+      setIsDraggingCard(false);
+      setDragX(0);
+    }
+  };
+
   const handleShare = async () => {
     if (!track) return;
-    const shareText = `${track.title} — ${track.artist}`;
+    const shareText = `${displayTitle} — ${displayArtist}`;
     const shareUrl = track.externalUrl || window.location.origin;
     try {
       if (navigator.share) {
-        await navigator.share({ title: track.title, text: shareText, url: shareUrl });
+        await navigator.share({ title: displayTitle, text: shareText, url: shareUrl });
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
         props.onNotify?.('Link copied to clipboard');
@@ -194,24 +263,191 @@ export function NowPlayingView(props: Props) {
     setStagePanel((prev) => (prev === target ? 'art' : target));
   };
 
+  const renderArtworkStage = () => {
+    // 1. STACK PLAYER (3D Depth + Semi-Transparent Immersive + Smooth Pointer Drag/Swipe)
+    if (styleMode === 'immersive-full-bleed') {
+      const topTransform =
+        exitDir === 'left'
+          ? 'translate3d(-128%, -12px, 0) rotate(-14deg) scale(0.92)'
+          : exitDir === 'right'
+            ? 'translate3d(128%, -12px, 0) rotate(14deg) scale(0.92)'
+            : `translate3d(${dragX}px, ${Math.abs(dragX) * -0.04}px, 0) rotate(${(dragX * 0.045).toFixed(2)}deg) scale(${artScale.toFixed(4)})`;
+
+      return (
+        <div className="fp-stack3d-wrap">
+          {upcomingStack.map(({ offset, track: st }) => (
+            <div
+              key={`${st.id}-bg-${offset}`}
+              className="fp-stack3d-back"
+              style={{
+                zIndex: 10 - offset,
+                transform: `translate3d(${offset * 14}px, ${offset * 16}px, 0) scale(${(1 - offset * 0.075).toFixed(3)}) rotate(${(offset * 3.1).toFixed(2)}deg)`,
+                opacity: Math.max(0.22, 0.72 - offset * 0.18),
+                filter: liteMode ? 'none' : `blur(${offset * 1.4}px)`,
+              }}
+            >
+              <img src={st.artworkUrl} alt="" draggable={false} />
+            </div>
+          ))}
+
+          <div
+            className={`fp-stack3d-front ${isDraggingCard ? 'dragging' : ''}`}
+            style={{
+              zIndex: 20,
+              transform: topTransform,
+              opacity: exitDir ? 0.12 : 1,
+            }}
+            onPointerDown={handleCardPointerDown}
+            onPointerMove={handleCardPointerMove}
+            onPointerUp={handleCardPointerUp}
+            onPointerCancel={handleCardPointerUp}
+          >
+            <img src={track.artworkUrl} alt={displayTitle} draggable={false} />
+            <div className="fp-stack3d-gloss" />
+            {Math.abs(dragX) > 22 && (
+              <span className={`fp-swipe-badge ${dragX < 0 ? 'next' : 'prev'}`}>
+                {dragX < 0 ? 'Next →' : '← Previous'}
+              </span>
+            )}
+          </div>
+          <span className="fp-stack-hint">Swipe left for next · right for previous</span>
+        </div>
+      );
+    }
+
+    // 2. SPINNING VINYL (Smooth CSS disc rotating ONLY while isPlaying === true; pauses in place)
+    if (styleMode === 'spinning-vinyl') {
+      return (
+        <div className="fp-vinyl-stage" key={track.id}>
+          {!liteMode && (
+            <div
+              className="fp-vinyl-glow"
+              style={{
+                background: `radial-gradient(circle, ${glowPrimary}66 0%, transparent 66%)`,
+                transform: `scale(${(1 + (allowMotion && isPlaying ? audioStats.bass * 0.18 : 0)).toFixed(3)})`,
+              }}
+            />
+          )}
+          <div
+            className="fp-vinyl-disc"
+            style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
+          >
+            <div className="fp-vinyl-grooves" />
+            <img src={track.artworkUrl} alt={displayTitle} className="fp-vinyl-label" draggable={false} />
+            <div className="fp-vinyl-spindle" />
+          </div>
+        </div>
+      );
+    }
+
+    // 3. MINIMAL CARD (Compact, sharp centered album card)
+    if (styleMode === 'minimal-card') {
+      return (
+        <div className="fp-minimal-stage" key={track.id}>
+          <div
+            className="fp-minimal-card"
+            style={{ transform: `translateZ(0) scale(${artScale.toFixed(4)})` }}
+          >
+            <img src={track.artworkUrl} alt={displayTitle} draggable={false} />
+          </div>
+        </div>
+      );
+    }
+
+    // 4. LYRIC FOCUS (Lyrics take center stage right away)
+    if (styleMode === 'lyric-focus') {
+      return (
+        <div className="fp-overlay-panel">
+          <LyricsPanel
+            lyrics={lyrics}
+            currentTime={currentTime}
+            lyricScale={lyricScale * 1.12}
+            onSeek={props.onSeek}
+          />
+        </div>
+      );
+    }
+
+    // 5. CLASSIC GLASS (Reference artwork carousel with peek edges & swipe)
+    return (
+      <div className="fp-carousel" key={track.id}>
+        {prevTrack && (
+          <button
+            type="button"
+            className="fp-peek-card left"
+            onClick={() => {
+              hapticMedium();
+              props.onPrev();
+            }}
+            aria-label={`Previous: ${cleanSongTitle(prevTrack.title)}`}
+          >
+            <img src={prevTrack.artworkUrl} alt="" />
+          </button>
+        )}
+
+        <div
+          className="fp-main-art-wrap"
+          style={{
+            transform: exitDir
+              ? `translate3d(${exitDir === 'left' ? '-115%' : '115%'}, 0, 0) scale(0.92)`
+              : `translate3d(${dragX}px, 0, 0) scale(${artScale.toFixed(4)})`,
+            transition: isDraggingCard ? 'none' : 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+          onPointerDown={handleCardPointerDown}
+          onPointerMove={handleCardPointerMove}
+          onPointerUp={handleCardPointerUp}
+          onPointerCancel={handleCardPointerUp}
+        >
+          <img src={track.artworkUrl} alt={displayTitle} className="fp-main-art" draggable={false} />
+        </div>
+
+        {nextTrack && (
+          <button
+            type="button"
+            className="fp-peek-card right"
+            onClick={() => {
+              hapticMedium();
+              props.onNext();
+            }}
+            aria-label={`Next: ${cleanSongTitle(nextTrack.title)}`}
+          >
+            <img src={nextTrack.artworkUrl} alt="" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <section
-      className="fp-single-screen"
+      className={`fp-single-screen style-${styleMode} ${liteMode ? 'is-lite' : ''}`}
       style={{
         ['--fp-c1' as string]: glowPrimary,
         ['--fp-c2' as string]: glowSecondary,
       }}
       aria-label="Fullscreen Player"
     >
-      {/* Smooth Album-Synced Ambient Backdrop */}
+      {/* Smooth Album-Synced Ambient Backdrop (visible through semi-transparent Stack & all styles) */}
       <div
         className="fp-ambient-backdrop"
         style={{
-          backgroundImage: `radial-gradient(circle at 24% 22%, ${glowPrimary}88 0%, transparent 56%), radial-gradient(circle at 76% 78%, ${glowSecondary}7a 0%, transparent 60%), url(${track.artworkUrl})`,
-          transform: `translateZ(0) scale(${(1.12 + (beatSyncEnabled && isPlaying ? audioStats.bass * 0.035 : 0)).toFixed(4)})`,
+          backgroundImage: liteMode
+            ? `linear-gradient(160deg, ${glowPrimary}22 0%, #090b12 65%)`
+            : `radial-gradient(circle at 24% 22%, ${glowPrimary}aa 0%, transparent 56%), radial-gradient(circle at 76% 78%, ${glowSecondary}99 0%, transparent 60%), url(${track.artworkUrl})`,
+          transform:
+            allowMotion && isPlaying
+              ? `translateZ(0) scale(${(1.12 + audioStats.bass * 0.055).toFixed(4)})`
+              : 'translateZ(0) scale(1.08)',
         }}
       />
-      <div className="fp-bg-scrim" />
+      <div
+        className="fp-bg-scrim"
+        style={
+          styleMode === 'immersive-full-bleed' && !liteMode
+            ? { background: 'linear-gradient(180deg, rgba(6,9,18,0.28) 0%, rgba(6,9,18,0.46) 55%, rgba(6,9,18,0.76) 100%)' }
+            : undefined
+        }
+      />
 
       <div className="fp-inner">
         {/* TOP: Subtle Grabber Handle + "Playing from ..." */}
@@ -233,67 +469,9 @@ export function NowPlayingView(props: Props) {
           </span>
         </header>
 
-        {/* CENTER STAGE: Artwork Carousel OR In-Place Lyrics / Queue (No Scrolling Below Controls) */}
-        <div
-          className="fp-stage-slot"
-          onTouchStart={(e) => {
-            if (stagePanel !== 'art') return;
-            touchStartXRef.current = e.touches[0].clientX;
-          }}
-          onTouchEnd={(e) => {
-            if (stagePanel !== 'art' || touchStartXRef.current === null) return;
-            const dx = e.changedTouches[0].clientX - touchStartXRef.current;
-            touchStartXRef.current = null;
-            if (Math.abs(dx) > 52) {
-              hapticMedium();
-              if (dx < 0) props.onNext();
-              else props.onPrev();
-            }
-          }}
-        >
-          {stagePanel === 'art' && (
-            <div className="fp-carousel" key={track.id}>
-              {prevTrack && (
-                <button
-                  type="button"
-                  className="fp-peek-card left"
-                  onClick={() => {
-                    hapticMedium();
-                    props.onPrev();
-                  }}
-                  aria-label={`Previous: ${prevTrack.title}`}
-                >
-                  <img src={prevTrack.artworkUrl} alt="" />
-                </button>
-              )}
-
-              <div
-                className="fp-main-art-wrap"
-                style={{ transform: `translateZ(0) scale(${artScale.toFixed(4)})` }}
-              >
-                <img
-                  src={track.artworkUrl}
-                  alt={track.title}
-                  className="fp-main-art"
-                  draggable={false}
-                />
-              </div>
-
-              {nextTrack && (
-                <button
-                  type="button"
-                  className="fp-peek-card right"
-                  onClick={() => {
-                    hapticMedium();
-                    props.onNext();
-                  }}
-                  aria-label={`Next: ${nextTrack.title}`}
-                >
-                  <img src={nextTrack.artworkUrl} alt="" />
-                </button>
-              )}
-            </div>
-          )}
+        {/* CENTER STAGE: Active Style Artwork OR In-Place Lyrics / Queue */}
+        <div className="fp-stage-slot">
+          {stagePanel === 'art' && renderArtworkStage()}
 
           {stagePanel === 'lyrics' && (
             <div className="fp-overlay-panel">
@@ -353,7 +531,7 @@ export function NowPlayingView(props: Props) {
                       key={`${t.id}-${idx}`}
                       className={`fp-queue-row ${isCurrent ? 'current' : ''}`}
                     >
-                      <img src={t.artworkUrl} alt={t.title} />
+                      <img src={t.artworkUrl} alt={cleanSongTitle(t.title)} />
                       <div
                         className="fp-queue-meta"
                         onClick={() => {
@@ -361,8 +539,8 @@ export function NowPlayingView(props: Props) {
                           props.onJumpToIndex(idx);
                         }}
                       >
-                        <strong>{t.title}</strong>
-                        <span>{t.artist}</span>
+                        <strong>{cleanSongTitle(t.title)}</strong>
+                        <span>{cleanArtistLabel(t.artist)}</span>
                       </div>
                       <button
                         type="button"
@@ -400,13 +578,13 @@ export function NowPlayingView(props: Props) {
           )}
         </div>
 
-        {/* BOTTOM CONTROLS CLUSTER (Always Visible Without Scrolling) */}
+        {/* BOTTOM CONTROLS CLUSTER */}
         <div className="fp-controls-cluster">
-          {/* Title Row: Bold Song Title + Muted Artist | Star Favorite + Three Dots */}
+          {/* Title Row: Clean Song Name + Muted Artist | Star Favorite + Three Dots */}
           <div className="fp-title-row">
             <div className="fp-title-meta">
-              <h1 className="fp-song-title">{track.title}</h1>
-              <p className="fp-song-artist">{track.artist}</p>
+              <h1 className="fp-song-title">{displayTitle}</h1>
+              <p className="fp-song-artist">{displayArtist}</p>
             </div>
             <div className="fp-title-actions">
               <button
@@ -419,11 +597,7 @@ export function NowPlayingView(props: Props) {
                 aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
                 title="Favorite"
               >
-                <Star
-                  size={18}
-                  fill={isFav ? '#ffffff' : 'none'}
-                  color="#ffffff"
-                />
+                <Star size={18} fill={isFav ? '#ffffff' : 'none'} color="#ffffff" />
               </button>
               <button
                 type="button"
@@ -442,38 +616,44 @@ export function NowPlayingView(props: Props) {
             </div>
           </div>
 
-          {/* Clean White Pill Progress Bar + Elapsed / -Remaining Timestamps */}
-          <div className="fp-progress-block">
-            <div
-              ref={progressBarRef}
-              className="fp-pill-track-hit"
-              role="slider"
-              tabIndex={0}
-              aria-label="Seek position"
-              aria-valuemin={0}
-              aria-valuemax={Math.round(duration)}
-              aria-valuenow={Math.round(currentTime)}
-              onPointerDown={(e) => {
-                draggingRef.current = true;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                seekFromClientX(e.clientX);
-              }}
-              onPointerMove={(e) => {
-                if (draggingRef.current) seekFromClientX(e.clientX);
-              }}
-              onPointerUp={() => {
-                draggingRef.current = false;
-              }}
-            >
-              <div className="fp-pill-track">
-                <div className="fp-pill-fill" style={{ width: `${pct}%` }} />
+          {/* Progress Bar: Neon glowing bar on Stack/Vinyl/Minimal/Lyric, clean white pill on Classic */}
+          {useNeonProgress ? (
+            <div className="fp-neon-wrap">
+              <NeonProgressLine currentTime={currentTime} duration={duration} onSeek={props.onSeek} />
+            </div>
+          ) : (
+            <div className="fp-progress-block">
+              <div
+                ref={progressBarRef}
+                className="fp-pill-track-hit"
+                role="slider"
+                tabIndex={0}
+                aria-label="Seek position"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration)}
+                aria-valuenow={Math.round(currentTime)}
+                onPointerDown={(e) => {
+                  draggingProgressRef.current = true;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  seekFromClientX(e.clientX);
+                }}
+                onPointerMove={(e) => {
+                  if (draggingProgressRef.current) seekFromClientX(e.clientX);
+                }}
+                onPointerUp={() => {
+                  draggingProgressRef.current = false;
+                }}
+              >
+                <div className="fp-pill-track">
+                  <div className="fp-pill-fill" style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+              <div className="fp-time-row">
+                <span>{formatTime(currentTime)}</span>
+                <span>-{formatTime(remaining)}</span>
               </div>
             </div>
-            <div className="fp-time-row">
-              <span>{formatTime(currentTime)}</span>
-              <span>-{formatTime(remaining)}</span>
-            </div>
-          </div>
+          )}
 
           {/* Centered Prev / Play-Pause / Next ONLY */}
           <div className="fp-transport-row">
@@ -589,7 +769,7 @@ export function NowPlayingView(props: Props) {
         </div>
       </div>
 
-      {/* ••• Three-Dots Frosted Bottom Sheet / Popover */}
+      {/* ••• Three-Dots Frosted Bottom Sheet / Popover (Full raw metadata inside Song Info!) */}
       {menuOpen &&
         createPortal(
           <div
@@ -602,10 +782,10 @@ export function NowPlayingView(props: Props) {
             <div className="fp-sheet" onClick={(e) => e.stopPropagation()}>
               <div className="fp-sheet-grabber" />
               <div className="fp-sheet-track">
-                <img src={track.artworkUrl} alt={track.title} />
+                <img src={track.artworkUrl} alt={displayTitle} />
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <strong>{track.title}</strong>
-                  <span>{track.artist}</span>
+                  <strong>{displayTitle}</strong>
+                  <span>{displayArtist}</span>
                 </div>
                 <button
                   type="button"
@@ -619,11 +799,36 @@ export function NowPlayingView(props: Props) {
 
               {showInfo ? (
                 <div className="fp-sheet-info">
-                  <div><span>Album</span><strong>{track.album || 'Single'}</strong></div>
-                  <div><span>Source</span><strong>{track.source.toUpperCase()}</strong></div>
-                  <div><span>Duration</span><strong>{formatTime(duration)}</strong></div>
-                  {track.year && <div><span>Year</span><strong>{track.year}</strong></div>}
-                  <div><span>Track ID</span><strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>{track.id}</strong></div>
+                  <div>
+                    <span>Full Title</span>
+                    <strong style={{ textAlign: 'right', maxWidth: '64%' }}>{track.title}</strong>
+                  </div>
+                  <div>
+                    <span>Artists / Credits</span>
+                    <strong style={{ textAlign: 'right', maxWidth: '64%' }}>{track.artist}</strong>
+                  </div>
+                  <div>
+                    <span>Album / Movie</span>
+                    <strong style={{ textAlign: 'right', maxWidth: '64%' }}>{track.album || 'Single'}</strong>
+                  </div>
+                  {track.year && (
+                    <div>
+                      <span>Release Year</span>
+                      <strong>{track.year}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <span>Source / Quality</span>
+                    <strong>{track.source.toUpperCase()} · 320 kbps</strong>
+                  </div>
+                  <div>
+                    <span>Duration</span>
+                    <strong>{formatTime(duration)}</strong>
+                  </div>
+                  <div>
+                    <span>Track ID</span>
+                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>{track.id}</strong>
+                  </div>
                   <button type="button" className="fp-sheet-item" onClick={() => setShowInfo(false)}>
                     Back to Options
                   </button>
@@ -740,7 +945,11 @@ export function NowPlayingView(props: Props) {
                     }}
                   >
                     <Moon size={18} /> Sleep Timer
-                    {sleepTimerLabel && <span className="badge ok" style={{ marginLeft: 'auto' }}>{sleepTimerLabel}</span>}
+                    {sleepTimerLabel && (
+                      <span className="badge ok" style={{ marginLeft: 'auto' }}>
+                        {sleepTimerLabel}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"

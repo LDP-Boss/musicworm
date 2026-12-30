@@ -42,6 +42,7 @@ import type {
 } from '@have-n/shared';
 import { fixLocalMetadata, searchTracks } from '../lib/api';
 import type { SavedDownloadedTrack } from '../lib/download';
+import { cleanArtistLabel, cleanSongTitle, normalizeSongKey } from '../lib/format';
 import { hapticDouble, hapticLight, hapticMedium } from '../lib/haptics';
 import { formatBytes, formatTime } from '../lib/storage';
 
@@ -192,12 +193,12 @@ function TrackCollectionView({
                   onPlayTrack(t, true);
                 }}
               >
-                <img src={t.artworkUrl} alt={t.title} className="stack-card-art" />
+                <img src={t.artworkUrl} alt={cleanSongTitle(t.title)} className="stack-card-art" />
                 <div className="stack-card-scrim" />
                 <div className="stack-card-body">
                   <div>
-                    <strong>{t.title}</strong>
-                    <span>{t.artist}</span>
+                    <strong>{cleanSongTitle(t.title)}</strong>
+                    <span>{cleanArtistLabel(t.artist)}</span>
                   </div>
                   {isFront && (
                     <div className="stack-card-actions" onClick={(e) => e.stopPropagation()}>
@@ -256,7 +257,7 @@ function TrackCollectionView({
             <ChevronLeft size={16} />
           </button>
           <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-            {safeIdx + 1} / {tracks.length} · {front.title.slice(0, 22)}
+            {safeIdx + 1} / {tracks.length} · {cleanSongTitle(front.title).slice(0, 22)}
           </span>
           <button type="button" className="icon-btn" style={{ width: 34, height: 34 }} onClick={() => step(1)} aria-label="Next card">
             <ChevronRight size={16} />
@@ -293,8 +294,8 @@ function TrackCollectionView({
                 }}
                 style={{ cursor: 'pointer' }}
               >
-                <strong>{t.title}</strong>
-                <span>{t.artist}</span>
+                <strong>{cleanSongTitle(t.title)}</strong>
+                <span>{cleanArtistLabel(t.artist)}</span>
               </div>
               {t.duration > 0 && <span className="track-dur">{formatTime(t.duration)}</span>}
               <button
@@ -369,11 +370,11 @@ function TrackCollectionView({
               </button>
             </div>
             <div className="media-card-meta">
-              <strong title={t.title}>{t.title}</strong>
-              <span title={t.artist}>{t.artist}</span>
+              <strong title={t.title}>{cleanSongTitle(t.title)}</strong>
+              <span title={t.artist}>{cleanArtistLabel(t.artist)}</span>
             </div>
             <div className="media-card-actions">
-              <span className="badge muted">{t.duration > 0 ? formatTime(t.duration) : 'YouTube'}</span>
+              <span className="badge muted">{t.duration > 0 ? formatTime(t.duration) : t.source.toUpperCase()}</span>
               <div style={{ display: 'flex', gap: 4 }}>
                 <button
                   type="button"
@@ -477,9 +478,18 @@ export function DiscoverView({
       .then(([recRes, ytRes]) => {
         if (cancelled) return;
         const recentIds = new Set(recentlyPlayed.map((t) => t.id));
-        const recFiltered = recRes.results.filter((t) => !recentIds.has(t.id));
+        const recentKeys = new Set(recentlyPlayed.map((t) => normalizeSongKey(t.title, t.artist)));
+        const seenKeys = new Set<string>();
+        const dedupeClean = (list: Track[]) =>
+          list.filter((t) => {
+            const k = normalizeSongKey(t.title, t.artist);
+            if (recentIds.has(t.id) || recentKeys.has(k) || seenKeys.has(k)) return false;
+            seenKeys.add(k);
+            return true;
+          });
+        const recFiltered = dedupeClean(recRes.results);
         setRecommended(recFiltered.length ? recFiltered : recRes.results);
-        setTrending(ytRes.results);
+        setTrending(dedupeClean(ytRes.results));
         if (!recRes.results.length && !ytRes.results.length && recRes.warnings.length) {
           setErrorMsg(recRes.warnings[0]);
         }
@@ -499,9 +509,12 @@ export function DiscoverView({
   const autoMixes = useMemo<AutoMix[]>(() => {
     const dedupe = (list: Track[]) => {
       const seen = new Set<string>();
+      const seenKeys = new Set<string>();
       return list.filter((t) => {
-        if (seen.has(t.id)) return false;
+        const k = normalizeSongKey(t.title, t.artist);
+        if (seen.has(t.id) || seenKeys.has(k)) return false;
         seen.add(t.id);
+        seenKeys.add(k);
         return true;
       });
     };
@@ -628,8 +641,8 @@ export function DiscoverView({
                 >
                   <img src={t.artworkUrl} alt={t.title} />
                   <div className="recent-card-text">
-                    <strong>{t.title}</strong>
-                    <span>{t.artist}</span>
+                    <strong>{cleanSongTitle(t.title)}</strong>
+                    <span>{cleanArtistLabel(t.artist)}</span>
                   </div>
                 </button>
               );
@@ -937,10 +950,10 @@ export function SearchView({
           <div>
             <h2 style={{ margin: 0, fontFamily: 'var(--font-display)' }}>Search Music</h2>
             <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Powered by YouTube Music · Instant letter-by-letter matching
+              JioSaavn &amp; YouTube Music · Cached for fast letter-by-letter matching
             </p>
           </div>
-          <span className="badge ok">YouTube</span>
+          <span className="badge ok">JioSaavn + YT</span>
         </div>
 
         <div ref={searchWrapRef} className="search-suggest-wrap">
@@ -1006,8 +1019,8 @@ export function SearchView({
                   >
                     <img src={item.artworkUrl} alt={item.title} className="suggest-thumb" />
                     <div className="suggest-meta">
-                      <strong>{item.title}</strong>
-                      <span>{item.artist}</span>
+                      <strong>{cleanSongTitle(item.title)}</strong>
+                      <span>{cleanArtistLabel(item.artist)}</span>
                     </div>
                     <button
                       type="button"
@@ -1593,11 +1606,11 @@ export function LibraryView({
                     style={{ cursor: 'pointer' }}
                   >
                     <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {item.track.title}
+                      {cleanSongTitle(item.track.title)}
                       <CheckCircle2 size={13} color="#34d399" />
                     </strong>
                     <span>
-                      {item.track.artist} · {item.sizeBytes ? formatBytes(item.sizeBytes) : 'MP3'}
+                      {cleanArtistLabel(item.track.artist)} · {item.sizeBytes ? formatBytes(item.sizeBytes) : 'MP3'}
                       {item.cachedOffline ? ' · Offline Ready' : ' · Saved'}
                     </span>
                   </div>

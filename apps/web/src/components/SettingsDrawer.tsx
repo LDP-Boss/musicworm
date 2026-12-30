@@ -128,11 +128,11 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
 ];
 
 const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
-  { id: 'classic-glow', name: 'Classic Glass', desc: 'Centered glowing art + neon progress line' },
-  { id: 'immersive-full-bleed', name: 'Immersive', desc: 'Edge-to-edge album-extracted color backdrop' },
-  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Rotating circular vinyl disc with tonearm' },
+  { id: 'classic-glow', name: 'Classic Glass', desc: 'Clean single-screen art carousel + pill progress' },
+  { id: 'immersive-full-bleed', name: 'Stack Player', desc: '3D semi-transparent swipe deck + neon bar' },
+  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Smooth rotating vinyl disc (pauses in place)' },
+  { id: 'minimal-card', name: 'Minimal Card', desc: 'Compact centered card + sharp type + neon bar' },
   { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
-  { id: 'minimal-card', name: 'Minimal Card', desc: 'Horizontal glass card with live waveform' },
 ];
 
 export function SettingsDrawer(props: Props) {
@@ -141,6 +141,9 @@ export function SettingsDrawer(props: Props) {
   const [draftAppearance, setDraftAppearance] = useState(props.appearance);
   const [draftEq, setDraftEq] = useState(props.equalizer);
   const [draftCrossfade, setDraftCrossfade] = useState(props.crossfade);
+  const initialAppearanceRef = useRef(props.appearance);
+  const initialEqRef = useRef(props.equalizer);
+  const initialCrossfadeRef = useRef(props.crossfade);
 
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -164,6 +167,9 @@ export function SettingsDrawer(props: Props) {
   useEffect(() => {
     if (open) {
       setTab(initialTab);
+      initialAppearanceRef.current = props.appearance;
+      initialEqRef.current = props.equalizer;
+      initialCrossfadeRef.current = props.crossfade;
       setDraftAppearance(props.appearance);
       setDraftEq(props.equalizer);
       setDraftCrossfade(props.crossfade);
@@ -225,9 +231,9 @@ export function SettingsDrawer(props: Props) {
   };
 
   const handleCancel = () => {
-    props.onPreviewAppearance(props.appearance);
-    props.onLiveEqualizerChange(props.equalizer);
-    props.onLiveCrossfadeChange(props.crossfade);
+    props.onPreviewAppearance(initialAppearanceRef.current);
+    props.onLiveEqualizerChange(initialEqRef.current);
+    props.onLiveCrossfadeChange(initialCrossfadeRef.current);
     onClose();
   };
 
@@ -1300,7 +1306,7 @@ export function SettingsDrawer(props: Props) {
               </a>
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-              OP Player · Synced lyrics via LRCLIB · Powered by YouTube Music
+              OP Player · Synced lyrics via LRCLIB · Powered by JioSaavn &amp; YouTube Music
             </div>
           </div>
         </div>

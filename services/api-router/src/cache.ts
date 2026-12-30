@@ -59,6 +59,33 @@ export function parseLrc(lrcText: string): Array<{ time: number; text: string }>
   return lines.sort((a, b) => a.time - b.time);
 }
 
+function cleanDedupTitle(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .split('|')[0]
+    .split('#')[0]
+    .replace(
+      /\s*[\[(][^\]\)]*(from\s|official|video|audio|lyric|lyrics|lyrical|4k|hd|full\s+song|promo|teaser|trailer|music\s+video|visualizer|remastered|jukebox|ft\.|feat\.)[^\]\)]*[\])]/gi,
+      ' ',
+    )
+    .replace(/\s+[-–—]\s*(official|full|video|audio|lyric|lyrical|music|promo|4k|hd|song).*$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function cleanDedupArtist(raw: string): string {
+  return (raw.split(',')[0] || raw)
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(
+      /\s*(official|vevo|aditya\s+music|lahari\s+music|t-series|sony\s+music|saregama|zee\s+music|records|entertainment).*$/i,
+      '',
+    )
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
 export function deduplicateTracks<T extends { id: string; title: string; artist: string }>(
   tracks: T[],
 ): T[] {
@@ -66,10 +93,12 @@ export function deduplicateTracks<T extends { id: string; title: string; artist:
   const seenKeys = new Set<string>();
   const out: T[] = [];
   for (const t of tracks) {
-    const key = `${t.title.toLowerCase().replace(/[^a-z0-9]/g, '')}::${t.artist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    if (seenIds.has(t.id) || seenKeys.has(key)) continue;
+    const titleKey = cleanDedupTitle(t.title);
+    const artistKey = cleanDedupArtist(t.artist);
+    const fullKey = `${titleKey}::${artistKey}`;
+    if (seenIds.has(t.id) || (titleKey.length >= 3 && seenKeys.has(fullKey))) continue;
     seenIds.add(t.id);
-    seenKeys.add(key);
+    if (titleKey.length >= 3) seenKeys.add(fullKey);
     out.push(t);
   }
   return out;

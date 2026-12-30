@@ -66,6 +66,7 @@ import {
   removeDownloadedTrack,
   type SavedDownloadedTrack,
 } from './lib/download';
+import { cleanArtistLabel, cleanSongTitle, normalizeSongKey } from './lib/format';
 import {
   hapticDouble,
   hapticLight,
@@ -139,11 +140,18 @@ const DEFAULT_CROSSFADE: CrossfadeSettings = {
 
 const INITIAL_SERVICES: ConnectedService[] = [
   {
-    id: 'youtube',
-    name: 'YouTube Music (Primary Source)',
+    id: 'jiosaavn',
+    name: 'JioSaavn',
     connected: true,
     status: 'online',
-    note: 'Sole primary catalog for search, metadata, artwork & music recommendations (videoCategoryId=10)',
+    note: 'Primary direct audio streams & regional catalog',
+  },
+  {
+    id: 'youtube',
+    name: 'YouTube Music',
+    connected: true,
+    status: 'online',
+    note: 'Music-only discovery & recommendations (cached in Supabase to prevent 429)',
   },
 ];
 
@@ -568,8 +576,12 @@ export default function App() {
   const recordRecentlyPlayed = useCallback(
     (track: Track) => {
       if (track.isDemoSynth || track.source === 'demo') return;
+      const trackKey = normalizeSongKey(track.title, track.artist);
       setRecentlyPlayed((prev) => {
-        const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 24);
+        const next = [
+          track,
+          ...prev.filter((t) => t.id !== track.id && normalizeSongKey(t.title, t.artist) !== trackKey),
+        ].slice(0, 50);
         if (session.mode === 'supabase') {
           void syncRecentlyPlayedToCloud(session, next);
         }
@@ -598,11 +610,7 @@ export default function App() {
     [queue, session.displayName],
   );
 
-  const normalizeTrackKey = (t: Track) => {
-    const title = t.title.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const artist = t.artist.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
-    return `${title}::${artist}`;
-  };
+  const normalizeTrackKey = (t: Track) => normalizeSongKey(t.title, t.artist);
 
   const shuffleList = <T,>(items: T[]): T[] => {
     const arr = [...items];
@@ -700,6 +708,7 @@ export default function App() {
       };
 
       if (prepared.streamUrl || prepared.source === 'local') {
+        audioEngine.stopAndReset();
         startPlayback(prepared);
       } else {
         // Immediately stop & clear stale audio so the previous song never keeps playing under new artwork
@@ -708,7 +717,14 @@ export default function App() {
         void resolveTrackStream(prepared).then((resolved) => {
           if (reqId !== playRequestRef.current) return;
           if (!resolved.streamUrl) {
-            showVolumeToast('No exact audio match found for this track');
+            showVolumeToast('No exact audio match — skipping unavailable track');
+            if (queue.length > 1) {
+              setTimeout(() => {
+                if (reqId === playRequestRef.current) {
+                  setQueueIndex((prevIdx) => (prevIdx + 1) % Math.max(1, queue.length));
+                }
+              }, 250);
+            }
             return;
           }
           startPlayback(resolved);
@@ -769,10 +785,24 @@ export default function App() {
       };
 
       if (prepared.streamUrl || prepared.source === 'local') {
+        audioEngine.stopAndReset();
         start(prepared);
       } else {
+        audioEngine.stopAndReset();
         setIsPlaying(false);
-        void resolveTrackStream(prepared).then(start);
+        void resolveTrackStream(prepared).then((resolved) => {
+          if (reqId !== playRequestRef.current) return;
+          if (!resolved.streamUrl) {
+            showVolumeToast('Skipped track — no exact audio match');
+            if (consecutiveSkipsRef.current < 4 && queue.length > 1) {
+              consecutiveSkipsRef.current += 1;
+              loadAndPlayAtIndex((idx + 1) % queue.length);
+            }
+            return;
+          }
+          consecutiveSkipsRef.current = 0;
+          start(resolved);
+        });
       }
     },
     [queue, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
@@ -1508,6 +1538,7 @@ export default function App() {
                 lyrics={lyrics}
                 lyricScale={appearance.lyricScale}
                 beatSyncEnabled={appearance.beatSync.enabled}
+                liteMode={appearance.themeId === 'default'}
                 audioStats={audioStats}
                 palette={artworkPalette}
                 roomCode={roomCode}
@@ -1593,10 +1624,10 @@ export default function App() {
             <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} />
 
             <div className="mini-left">
-              <img className="mini-thumb" src={currentTrack.artworkUrl} alt={currentTrack.title} />
+              <img className="mini-thumb" src={currentTrack.artworkUrl} alt={cleanSongTitle(currentTrack.title)} />
               <div className="mini-meta">
-                <strong>{currentTrack.title}</strong>
-                <span>{currentTrack.artist}</span>
+                <strong>{cleanSongTitle(currentTrack.title)}</strong>
+                <span>{cleanArtistLabel(currentTrack.artist)}</span>
               </div>
             </div>
 
@@ -1827,7 +1858,10 @@ export default function App() {
         defaultAppearance={DEFAULT_APPEARANCE}
         defaultEqualizer={DEFAULT_EQUALIZER}
         defaultCrossfade={DEFAULT_CROSSFADE}
-        onPreviewAppearance={(next) => applyAppearanceToDom(next, currentTrack)}
+        onPreviewAppearance={(next) => {
+          setAppearance(next);
+          applyAppearanceToDom(next, currentTrack);
+        }}
         onLiveEqualizerChange={(next) => {
           setEqualizer(next);
           audioEngine.applyEqualizer(next);

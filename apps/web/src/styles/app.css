@@ -3240,3 +3240,193 @@ html[data-nav-anim='off'] .fp-sheet {
   color: rgba(255, 255, 255, 0.7);
   margin-bottom: 8px;
 }
+
+/* ==========================================================================
+   Stack Player (3D Depth + Semi-Transparent Immersive + Swipe), Vinyl & Minimal Card
+   ========================================================================== */
+.fp-single-screen.is-lite .fp-ambient-backdrop,
+.fp-single-screen.is-lite .fp-stack3d-back,
+.fp-single-screen.is-lite .fp-queue-overlay,
+.fp-single-screen.is-lite .fp-circle-btn {
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: none !important;
+}
+
+.fp-stack3d-wrap {
+  position: relative;
+  width: min(86vw, 310px);
+  height: min(100%, 310px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin-right: 18px;
+}
+
+.fp-stack3d-back {
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 26px 56px rgba(0, 0, 0, 0.52);
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.fp-stack3d-back img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fp-stack3d-front {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 26px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    0 30px 72px rgba(0, 0, 0, 0.58),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.42);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  will-change: transform, opacity;
+}
+.fp-stack3d-front.dragging {
+  cursor: grabbing;
+  transition: none;
+}
+.fp-stack3d-front img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.fp-stack3d-gloss {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.16) 0%, transparent 40%, rgba(0, 0, 0, 0.2) 100%);
+  pointer-events: none;
+}
+
+.fp-swipe-badge {
+  position: absolute;
+  top: 16px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(8, 12, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.fp-swipe-badge.next {
+  right: 16px;
+}
+.fp-swipe-badge.prev {
+  left: 16px;
+}
+
+.fp-stack-hint {
+  position: absolute;
+  bottom: -24px;
+  font-size: 0.68rem;
+  color: rgba(255, 255, 255, 0.56);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* Spinning Vinyl Style */
+.fp-vinyl-stage {
+  position: relative;
+  width: min(82vw, 320px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.fp-vinyl-glow {
+  position: absolute;
+  inset: -12%;
+  border-radius: 50%;
+  filter: blur(36px);
+  transition: transform 0.25s ease-out;
+  pointer-events: none;
+}
+.fp-vinyl-disc {
+  position: relative;
+  width: 96%;
+  height: 96%;
+  border-radius: 50%;
+  background: radial-gradient(circle at center, #0e1015 0%, #1c1f28 36%, #0b0d12 58%, #1e222e 78%, #07080b 100%);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 28px 68px rgba(0, 0, 0, 0.62);
+  display: grid;
+  place-items: center;
+  animation: spinDisc 14s linear infinite;
+  will-change: transform;
+}
+.fp-vinyl-grooves {
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  background: repeating-radial-gradient(
+    circle at center,
+    transparent 0px,
+    transparent 5px,
+    rgba(255, 255, 255, 0.06) 6px
+  );
+  pointer-events: none;
+}
+.fp-vinyl-label {
+  width: 46%;
+  height: 46%;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid rgba(255, 255, 255, 0.28);
+}
+.fp-vinyl-spindle {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #070a12;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+}
+
+/* Minimal Card Style */
+.fp-minimal-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fp-minimal-card {
+  width: min(76vw, 290px);
+  aspect-ratio: 1;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 24px 58px rgba(0, 0, 0, 0.5);
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fp-minimal-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fp-neon-wrap {
+  padding: 4px 0;
+}

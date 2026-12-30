@@ -78,12 +78,12 @@ app.get('/health', (c) => {
   });
 });
 
-// YouTube-only primary search aggregator (falls back gracefully if YOUTUBE_API_KEY is unset or quota exceeded)
+// Combined JioSaavn + YouTube search aggregator (cached via L1 + Supabase so YouTube stays well under 429 limits)
 app.get('/search', async (c) => {
   const start = Date.now();
   const q = (c.req.query('q') || '').trim();
-  const limit = Math.min(25, Math.max(1, Number(c.req.query('limit') || 15)));
-  const cacheKey = `search:yt:${q.toLowerCase()}:${limit}`;
+  const limit = Math.min(25, Math.max(1, Number(c.req.query('limit') || 18)));
+  const cacheKey = `search:combo:${q.toLowerCase()}:${limit}`;
   const cached = cache.get<SearchResponse>(cacheKey);
   if (cached) {
     c.header('X-Cache', 'HIT');
@@ -113,23 +113,17 @@ app.get('/search', async (c) => {
   };
 
   if (q) {
-    try {
-      const yt = await searchYouTubeMusic(q, limit);
-      allTracks.push(...yt);
-    } catch (err) {
-      warnings.push(`YouTube unavailable: ${(err as Error)?.message ?? 'unconfigured'}`);
-    }
+    const [jio, yt] = await Promise.allSettled([
+      searchJioSaavn(q, Math.min(12, limit)),
+      searchYouTubeMusic(q, Math.min(8, limit)),
+    ]);
 
-    // Safety fallback only when YouTube returns zero results (missing key / quota hit)
-    if (allTracks.length === 0) {
-      try {
-        const jio = await searchJioSaavn(q, Math.min(10, limit));
-        allTracks.push(...jio);
-        if (jio.length) warnings.push('YouTube quota/key unavailable — using fallback audio catalog.');
-      } catch (err) {
-        warnings.push(`Fallback catalog unavailable: ${(err as Error)?.message ?? 'offline'}`);
-      }
-    }
+    // Put direct-stream JioSaavn tracks first for instant, exact playback
+    if (jio.status === 'fulfilled') allTracks.push(...jio.value);
+    else warnings.push(`JioSaavn unavailable: ${jio.reason?.message ?? 'offline'}`);
+
+    if (yt.status === 'fulfilled') allTracks.push(...yt.value);
+    else warnings.push(`YouTube unavailable: ${yt.reason?.message ?? 'quota/unconfigured'}`);
   }
 
   const results = deduplicateTracks(allTracks).slice(0, limit);
@@ -148,10 +142,8 @@ app.get('/search', async (c) => {
 
   if (results.length > 0) {
     cache.set(cacheKey, payload, 10 * 60 * 1000);
-    // Persist real YouTube results in Supabase for 24h to conserve YouTube API quota
-    if (sources.youtube > 0) {
-      void setSupabaseCache(cacheKey, payload, DAY_MS);
-    }
+    // Persist search results in Supabase for 24h to conserve YouTube API quota & avoid 429s
+    void setSupabaseCache(cacheKey, payload, DAY_MS);
   }
   c.header('X-Cache', 'MISS');
   c.header('X-Latency-Ms', String(Date.now() - start));
@@ -262,7 +254,9 @@ app.get('/stream', async (c) => {
       }
     }
 
-    if (bestCandidate?.streamUrl && bestScore >= 20) {
+    // Strict confidence check so a wrong song is never returned
+    const minConfidence = targetDuration > 30 ? 32 : 28;
+    if (bestCandidate?.streamUrl && bestScore >= minConfidence) {
       const resolvedPayload = {
         trackId,
         resolvedFrom: source || 'youtube',
