@@ -9,6 +9,7 @@ import {
   cleanMatchArtist,
   cleanMatchTitle,
   fetchLyrics,
+  isRecommendationQuery,
   lookupMusicBrainz,
   scoreStreamCandidate,
   searchJioSaavn,
@@ -16,13 +17,16 @@ import {
 } from './providers.js';
 import {
   getSupabaseCache,
+  getSupabaseStaleCache,
   isSupabaseCacheEnabled,
   pruneExpiredSupabaseCache,
   setSupabaseCache,
 } from './supabaseCache.js';
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+const inFlightSearches = new Map<string, Promise<SearchResponse>>();
 
 const app = new Hono();
 const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
@@ -78,12 +82,19 @@ app.get('/health', (c) => {
   });
 });
 
-// Combined JioSaavn + YouTube search aggregator (cached via L1 + Supabase so YouTube stays well under 429 limits)
+// Combined JioSaavn + YouTube search aggregator
+// - Home / Recommended queries: cached 45m in memory & 60m in Supabase
+// - Search queries: cached 15m in memory & Supabase
+// - Deduplicates concurrent identical requests & gracefully returns stale cache / fallback on HTTP 429
 app.get('/search', async (c) => {
   const start = Date.now();
   const q = (c.req.query('q') || '').trim();
   const limit = Math.min(25, Math.max(1, Number(c.req.query('limit') || 18)));
+  const isRec = isRecommendationQuery(q);
+  const memTtlMs = isRec ? 45 * MINUTE_MS : 15 * MINUTE_MS;
+  const dbTtlMs = isRec ? 60 * MINUTE_MS : 15 * MINUTE_MS;
   const cacheKey = `search:combo:${q.toLowerCase()}:${limit}`;
+
   const cached = cache.get<SearchResponse>(cacheKey);
   if (cached) {
     c.header('X-Cache', 'HIT');
@@ -94,60 +105,91 @@ app.get('/search', async (c) => {
   if (q) {
     const dbCached = await getSupabaseCache<SearchResponse>(cacheKey);
     if (dbCached && Array.isArray(dbCached.results) && dbCached.results.length > 0) {
-      cache.set(cacheKey, dbCached, 10 * 60 * 1000);
+      cache.set(cacheKey, dbCached, memTtlMs);
       c.header('X-Cache', 'HIT-SUPABASE');
       c.header('X-Latency-Ms', String(Date.now() - start));
       return c.json({ ...dbCached, cached: true, latencyMs: Date.now() - start });
     }
   }
 
-  const warnings: string[] = [];
-  const allTracks: Track[] = [];
-  const sources: Record<TrackSource, number> = {
-    jiosaavn: 0,
-    gaana: 0,
-    youtube: 0,
-    spotify: 0,
-    local: 0,
-    demo: 0,
-  };
+  let pending = inFlightSearches.get(cacheKey);
+  if (!pending) {
+    pending = (async (): Promise<SearchResponse> => {
+      const allTracks: Track[] = [];
+      const sources: Record<TrackSource, number> = {
+        jiosaavn: 0,
+        gaana: 0,
+        youtube: 0,
+        spotify: 0,
+        local: 0,
+        demo: 0,
+      };
 
-  if (q) {
-    const [jio, yt] = await Promise.allSettled([
-      searchJioSaavn(q, Math.min(12, limit)),
-      searchYouTubeMusic(q, Math.min(8, limit)),
-    ]);
+      if (q) {
+        const [jio, yt] = await Promise.allSettled([
+          searchJioSaavn(q, Math.min(12, limit)),
+          searchYouTubeMusic(q, Math.min(8, limit)),
+        ]);
 
-    // Put direct-stream JioSaavn tracks first for instant, exact playback
-    if (jio.status === 'fulfilled') allTracks.push(...jio.value);
-    else warnings.push(`JioSaavn unavailable: ${jio.reason?.message ?? 'offline'}`);
+        if (jio.status === 'fulfilled' && jio.value.length > 0) {
+          allTracks.push(...jio.value);
+        }
+        if (yt.status === 'fulfilled' && yt.value.length > 0) {
+          allTracks.push(...yt.value);
+        }
+      }
 
-    if (yt.status === 'fulfilled') allTracks.push(...yt.value);
-    else warnings.push(`YouTube unavailable: ${yt.reason?.message ?? 'quota/unconfigured'}`);
+      // If upstream returned nothing (e.g., JioSaavn 429 + YouTube quota), fall back silently to stale cache / curated list
+      if (allTracks.length === 0) {
+        const staleMem = cache.getStale<SearchResponse>(cacheKey);
+        if (staleMem?.results?.length) {
+          return { ...staleMem, cached: true, warnings: [], latencyMs: Date.now() - start };
+        }
+        const staleDb = await getSupabaseStaleCache<SearchResponse>(cacheKey);
+        if (staleDb?.results?.length) {
+          cache.set(cacheKey, staleDb, 10 * MINUTE_MS);
+          return { ...staleDb, cached: true, warnings: [], latencyMs: Date.now() - start };
+        }
+        // Fallback cleanly to curated starter catalog if completely cold
+        const starter = FALLBACK_CATALOG.slice(0, Math.min(limit, 8));
+        for (const t of starter) sources[t.source] = (sources[t.source] || 0) + 1;
+        return {
+          query: q,
+          results: starter,
+          sources,
+          cached: true,
+          warnings: [],
+          latencyMs: Date.now() - start,
+        };
+      }
+
+      const results = deduplicateTracks(allTracks).slice(0, limit);
+      for (const t of results) {
+        sources[t.source] = (sources[t.source] || 0) + 1;
+      }
+
+      const payload: SearchResponse = {
+        query: q,
+        results,
+        sources,
+        cached: false,
+        warnings: [],
+        latencyMs: Date.now() - start,
+      };
+
+      cache.set(cacheKey, payload, memTtlMs);
+      void setSupabaseCache(cacheKey, payload, dbTtlMs);
+      return payload;
+    })().finally(() => {
+      inFlightSearches.delete(cacheKey);
+    });
+    inFlightSearches.set(cacheKey, pending);
   }
 
-  const results = deduplicateTracks(allTracks).slice(0, limit);
-  for (const t of results) {
-    sources[t.source] = (sources[t.source] || 0) + 1;
-  }
-
-  const payload: SearchResponse = {
-    query: q,
-    results,
-    sources,
-    cached: false,
-    warnings,
-    latencyMs: Date.now() - start,
-  };
-
-  if (results.length > 0) {
-    cache.set(cacheKey, payload, 10 * 60 * 1000);
-    // Persist search results in Supabase for 24h to conserve YouTube API quota & avoid 429s
-    void setSupabaseCache(cacheKey, payload, DAY_MS);
-  }
-  c.header('X-Cache', 'MISS');
+  const payload = await pending;
+  c.header('X-Cache', payload.cached ? 'STALE-FALLBACK' : 'MISS');
   c.header('X-Latency-Ms', String(Date.now() - start));
-  return c.json(payload);
+  return c.json({ ...payload, latencyMs: Date.now() - start });
 });
 
 // Strict YouTube Music-only search (videoCategoryId=10) + OAuth seed notes

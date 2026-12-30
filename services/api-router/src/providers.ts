@@ -200,51 +200,132 @@ function decodeHtml(str: string): string {
     .replace(/&gt;/g, '>');
 }
 
-export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]> {
-  const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
-  const url = `${base}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
-  const res = await safeFetch(url);
-  if (!res.ok) throw new Error(`JioSaavn HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    data?: {
-      results?: Array<{
-        id: string;
-        name: string;
-        album?: { name?: string };
-        duration?: number;
-        language?: string;
-        year?: string;
-        explicitContent?: boolean;
-        url?: string;
-        artists?: { primary?: Array<{ name: string }> };
-        image?: Array<{ quality?: string; url?: string }>;
-        downloadUrl?: Array<{ quality?: string; url?: string }>;
-      }>;
-    };
+// Per-host JioSaavn rate limiting queue (~260ms minimum spacing) + in-flight request deduplication
+const JIOSAAVN_MIN_GAP_MS = 260;
+const JIOSAAVN_CACHE_FRESH_MS = 15 * 60 * 1000;
+const JIOSAAVN_REC_CACHE_MS = 45 * 60 * 1000;
+
+let jioNextSlotMs = 0;
+let jioQueueChain: Promise<void> = Promise.resolve();
+const jioInFlight = new Map<string, Promise<Track[]>>();
+const jioLocalCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
+
+const BROWSER_JIOSAAVN_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9,te;q=0.8,hi;q=0.7',
+};
+
+export function isRecommendationQuery(query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return (
+    q.includes('trending') ||
+    q.includes('recommended') ||
+    q.includes('hits') ||
+    q.includes('popular') ||
+    q.includes('top ') ||
+    q.includes('2025') ||
+    q.includes('2026')
+  );
+}
+
+function enqueueJioSaavnSlot(): Promise<void> {
+  const run = async () => {
+    const now = Date.now();
+    const waitMs = Math.max(0, jioNextSlotMs - now);
+    jioNextSlotMs = Math.max(now, jioNextSlotMs) + JIOSAAVN_MIN_GAP_MS;
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
   };
-  const items = data.data?.results ?? [];
-  return items.map((item) => {
-    const img = item.image?.[item.image.length - 1]?.url ?? '';
-    const dl =
-      item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
-      item.downloadUrl?.[item.downloadUrl.length - 1]?.url;
-    return {
-      id: `jio-${item.id}`,
-      sourceId: item.id,
-      source: 'jiosaavn',
-      title: decodeHtml(item.name || 'Untitled'),
-      artist:
-        item.artists?.primary?.map((a) => decodeHtml(a.name)).join(', ') || 'Unknown Artist',
-      album: decodeHtml(item.album?.name || 'Single'),
-      duration: Number(item.duration ?? 0),
-      artworkUrl: img,
-      streamUrl: dl ? `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
-      language: item.language,
-      year: item.year ? Number(item.year) : undefined,
-      explicit: item.explicitContent,
-      externalUrl: item.url,
-    };
-  });
+  jioQueueChain = jioQueueChain.then(run, run);
+  return jioQueueChain;
+}
+
+export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]> {
+  const normalized = query.trim().toLowerCase();
+  const key = `${normalized}::${limit}`;
+  const now = Date.now();
+
+  const cached = jioLocalCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.tracks;
+  }
+
+  // Deduplicate concurrent identical requests so bursts never hit HTTP 429
+  const pending = jioInFlight.get(key);
+  if (pending) return pending;
+
+  const work = (async (): Promise<Track[]> => {
+    await enqueueJioSaavnSlot();
+    const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
+    const url = `${base}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
+    try {
+      const res = await safeFetch(url, { headers: BROWSER_JIOSAAVN_HEADERS }, 5500, 0);
+      if (res.status === 429) {
+        console.warn(`[api-router] JioSaavn HTTP 429 for "${query}" — serving stale cache if available`);
+        return cached?.tracks ?? [];
+      }
+      if (!res.ok) {
+        console.warn(`[api-router] JioSaavn HTTP ${res.status} for "${query}"`);
+        return cached?.tracks ?? [];
+      }
+      const data = (await res.json()) as {
+        data?: {
+          results?: Array<{
+            id: string;
+            name: string;
+            album?: { name?: string };
+            duration?: number;
+            language?: string;
+            year?: string;
+            explicitContent?: boolean;
+            url?: string;
+            artists?: { primary?: Array<{ name: string }> };
+            image?: Array<{ quality?: string; url?: string }>;
+            downloadUrl?: Array<{ quality?: string; url?: string }>;
+          }>;
+        };
+      };
+      const items = data.data?.results ?? [];
+      const mapped: Track[] = items.map((item) => {
+        const img = item.image?.[item.image.length - 1]?.url ?? '';
+        const dl =
+          item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
+          item.downloadUrl?.[item.downloadUrl.length - 1]?.url;
+        return {
+          id: `jio-${item.id}`,
+          sourceId: item.id,
+          source: 'jiosaavn',
+          title: decodeHtml(item.name || 'Untitled'),
+          artist:
+            item.artists?.primary?.map((a) => decodeHtml(a.name)).join(', ') || 'Unknown Artist',
+          album: decodeHtml(item.album?.name || 'Single'),
+          duration: Number(item.duration ?? 0),
+          artworkUrl: img,
+          streamUrl: dl ? `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
+          language: item.language,
+          year: item.year ? Number(item.year) : undefined,
+          explicit: item.explicitContent,
+          externalUrl: item.url,
+        };
+      });
+      if (mapped.length > 0) {
+        const ttlMs = isRecommendationQuery(query) ? JIOSAAVN_REC_CACHE_MS : JIOSAAVN_CACHE_FRESH_MS;
+        jioLocalCache.set(key, { tracks: mapped, expiresAt: Date.now() + ttlMs });
+      }
+      return mapped;
+    } catch (err) {
+      console.warn(`[api-router] JioSaavn request failed for "${query}": ${(err as Error).message}`);
+      return cached?.tracks ?? [];
+    } finally {
+      jioInFlight.delete(key);
+    }
+  })();
+
+  jioInFlight.set(key, work);
+  return work;
 }
 
 export async function searchGaana(query: string, limit = 8): Promise<Track[]> {

@@ -17,10 +17,15 @@ export class TtlCache {
     const entry = this.store.get(key);
     if (!entry) return null;
     if (Date.now() > entry.expiresAt) {
-      this.store.delete(key);
       return null;
     }
     return entry.value as T;
+  }
+
+  /** Returns last cached value even if TTL expired — useful for graceful 429/outage fallback. */
+  getStale<T>(key: string): T | null {
+    const entry = this.store.get(key);
+    return entry ? (entry.value as T) : null;
   }
 
   set<T>(key: string, value: T, ttlMs = this.defaultTtlMs): void {

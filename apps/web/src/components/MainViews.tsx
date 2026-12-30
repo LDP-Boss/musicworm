@@ -427,6 +427,41 @@ interface AutoMix {
 /* ==========================================================================
    DISCOVER / HOME VIEW (Last Played, Relevant Songs, Auto-Mixed Playlists)
    ========================================================================== */
+const HOME_RECS_CACHE_KEY = 'opplayer_home_recs_v1';
+const HOME_RECS_TTL_MS = 45 * 60 * 1000;
+
+interface CachedHomeRecs {
+  seedQuery: string;
+  recommended: Track[];
+  trending: Track[];
+  savedAt: number;
+}
+
+function readHomeRecsCache(): CachedHomeRecs | null {
+  try {
+    const raw = localStorage.getItem(HOME_RECS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedHomeRecs>;
+    if (!Array.isArray(parsed.recommended) && !Array.isArray(parsed.trending)) return null;
+    return {
+      seedQuery: parsed.seedQuery || '',
+      recommended: Array.isArray(parsed.recommended) ? parsed.recommended : [],
+      trending: Array.isArray(parsed.trending) ? parsed.trending : [],
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeHomeRecsCache(data: CachedHomeRecs): void {
+  try {
+    localStorage.setItem(HOME_RECS_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function DiscoverView({
   currentTrack,
   recentlyPlayed,
@@ -452,10 +487,12 @@ export function DiscoverView({
   onEnqueueDownload: (t: Track, q: AudioQuality) => void;
   onGoSearch: () => void;
 }) {
-  const [recommended, setRecommended] = useState<Track[]>([]);
-  const [trending, setTrending] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cachedInitial = useMemo(() => readHomeRecsCache(), []);
+  const [recommended, setRecommended] = useState<Track[]>(() => cachedInitial?.recommended ?? []);
+  const [trending, setTrending] = useState<Track[]>(() => cachedInitial?.trending ?? []);
+  const [loading, setLoading] = useState(
+    () => !(cachedInitial?.recommended?.length || cachedInitial?.trending?.length),
+  );
   const [refreshTick, setRefreshTick] = useState(0);
   const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
 
@@ -468,8 +505,24 @@ export function DiscoverView({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setErrorMsg(null);
+    const stored = readHomeRecsCache();
+    const isFresh =
+      stored &&
+      stored.seedQuery === seedQuery &&
+      Date.now() - stored.savedAt < HOME_RECS_TTL_MS &&
+      (stored.recommended.length > 0 || stored.trending.length > 0);
+
+    // If reopening/refreshing within TTL and user didn't click Refresh, render cached instantly without hitting API
+    if (isFresh && refreshTick === 0) {
+      setRecommended(stored.recommended);
+      setTrending(stored.trending);
+      setLoading(false);
+      return;
+    }
+
+    if (!stored?.recommended?.length && !stored?.trending?.length) {
+      setLoading(true);
+    }
 
     Promise.all([
       searchTracks(seedQuery, { limit: 12 }),
@@ -488,14 +541,28 @@ export function DiscoverView({
             return true;
           });
         const recFiltered = dedupeClean(recRes.results);
-        setRecommended(recFiltered.length ? recFiltered : recRes.results);
-        setTrending(dedupeClean(ytRes.results));
-        if (!recRes.results.length && !ytRes.results.length && recRes.warnings.length) {
-          setErrorMsg(recRes.warnings[0]);
+        const nextRec = recFiltered.length ? recFiltered : recRes.results;
+        const nextTrend = dedupeClean(ytRes.results);
+
+        // Only overwrite cache & UI if we actually got tracks (never clobber cache with empty 429 failures)
+        if (nextRec.length > 0 || nextTrend.length > 0) {
+          setRecommended(nextRec);
+          setTrending(nextTrend);
+          writeHomeRecsCache({
+            seedQuery,
+            recommended: nextRec,
+            trending: nextTrend,
+            savedAt: Date.now(),
+          });
+        } else if (!recommended.length && !trending.length && (recentlyPlayed.length || favorites.length)) {
+          setRecommended([...favorites, ...recentlyPlayed].slice(0, 10));
         }
       })
       .catch(() => {
-        if (!cancelled) setErrorMsg('Could not load recommendations right now.');
+        // Silently keep cached / recently played / favorites — never show raw 429 errors
+        if (!cancelled && !recommended.length && !trending.length && (recentlyPlayed.length || favorites.length)) {
+          setRecommended([...favorites, ...recentlyPlayed].slice(0, 10));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -711,21 +778,27 @@ export function DiscoverView({
           <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
         </div>
 
-        {errorMsg && (
-          <div className="panel-card" style={{ fontSize: '0.82rem', color: 'var(--bg-accent)' }}>
-            {errorMsg}
-          </div>
-        )}
-
         {loading ? (
           <div className="media-grid">{skeletonCards}</div>
         ) : recommended.length === 0 && trending.length === 0 ? (
-          <div className="panel-card empty-state-card">
-            <Search size={22} color="var(--text-muted)" />
-            <div>
-              <strong>No recommendations loaded yet</strong>
-              <p>Check your connection or use Search to stream any song directly.</p>
+          <div className="panel-card empty-state-card" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <Radio size={20} color="var(--text-muted)" />
+              <div>
+                <strong>Recommendations are warming up</strong>
+                <p>Tap refresh to load fresh picks or explore via Search.</p>
+              </div>
             </div>
+            <button
+              type="button"
+              className="chip active"
+              onClick={() => {
+                hapticLight();
+                setRefreshTick((n) => n + 1);
+              }}
+            >
+              <RefreshCw size={12} /> Refresh recommendations
+            </button>
           </div>
         ) : (
           <TrackCollectionView

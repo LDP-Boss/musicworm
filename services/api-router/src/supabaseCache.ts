@@ -52,6 +52,27 @@ export async function getSupabaseCache<T>(key: string): Promise<T | null> {
   }
 }
 
+/** Reads the last stored payload even if expired, for graceful fallback during upstream HTTP 429. */
+export async function getSupabaseStaleCache<T>(key: string): Promise<T | null> {
+  const { url, serviceKey, enabled } = getConfig();
+  if (!enabled) return null;
+
+  try {
+    const endpoint = `${url}/rest/v1/${TABLE}?cache_key=eq.${encodeURIComponent(
+      key,
+    )}&select=payload&limit=1`;
+    const res = await fetchWithTimeout(endpoint, {
+      method: 'GET',
+      headers: buildHeaders(serviceKey),
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ payload?: T }>;
+    return rows?.[0]?.payload ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function setSupabaseCache<T>(
   key: string,
   payload: T,
