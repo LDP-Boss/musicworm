@@ -62,11 +62,13 @@ export function parseLrc(lrcText: string): Array<{ time: number; text: string }>
 export function deduplicateTracks<T extends { id: string; title: string; artist: string }>(
   tracks: T[],
 ): T[] {
+  const normalize = (value: string) =>
+    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
   const seenIds = new Set<string>();
   const seenKeys = new Set<string>();
   const out: T[] = [];
   for (const t of tracks) {
-    const key = `${t.title.toLowerCase().replace(/[^a-z0-9]/g, '')}::${t.artist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    const key = normalize(t.title) + '::' + normalize(t.artist.split(',')[0]);
     if (seenIds.has(t.id) || seenKeys.has(key)) continue;
     seenIds.add(t.id);
     seenKeys.add(key);
