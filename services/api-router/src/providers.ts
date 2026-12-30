@@ -517,7 +517,7 @@ export async function fetchLyrics(
         instrumental?: boolean;
       }>;
       const normalize = (value: string) =>
-        value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+        value.toLocaleLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
       const wantedTitle = normalize(title);
       const wantedArtist = normalize(artist);
       const ranked = matches
@@ -549,7 +549,7 @@ export async function fetchLyrics(
       if (match?.plainLyrics) {
         return {
           trackId, title, artist, source: 'lrclib', synced: false,
-          lines: match.plainLyrics.split(/\\r?\\n/).filter(Boolean)
+          lines: match.plainLyrics.split(/\r?\n/).filter(Boolean)
             .map((text, idx) => ({ time: idx * 6, text })),
           plainLyrics: match.plainLyrics,
           instrumental: Boolean(match.instrumental),
