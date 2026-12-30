@@ -599,7 +599,7 @@ export default function App() {
   );
 
   const normalizeTrackKey = (t: Track) => {
-    const normalize = (value: string) => value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+    const normalize = (value: string) => value.toLocaleLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
     const title = normalize(t.title);
     const artist = normalize(t.artist.split(',')[0]);
     return `${title}::${artist}`;
