@@ -6,12 +6,12 @@ import { deduplicateTracks, TtlCache } from './cache.js';
 import { FALLBACK_CATALOG } from './catalog.js';
 import {
   buildRadioQueue,
+  cleanMatchArtist,
+  cleanMatchTitle,
   fetchLyrics,
   lookupMusicBrainz,
-  searchFallbackCatalog,
-  searchGaana,
+  scoreStreamCandidate,
   searchJioSaavn,
-  searchSpotifyMetadata,
   searchYouTubeMusic,
 } from './providers.js';
 
@@ -68,15 +68,16 @@ app.get('/health', (c) => {
   });
 });
 
-// Unified search aggregator
+// YouTube-only primary search aggregator (falls back gracefully if YOUTUBE_API_KEY is unset or quota exceeded)
 app.get('/search', async (c) => {
   const start = Date.now();
   const q = (c.req.query('q') || '').trim();
   const limit = Math.min(25, Math.max(1, Number(c.req.query('limit') || 15)));
-  const cacheKey = `search:${q.toLowerCase()}:${limit}`;
+  const cacheKey = `search:yt:${q.toLowerCase()}:${limit}`;
   const cached = cache.get<SearchResponse>(cacheKey);
   if (cached) {
     c.header('X-Cache', 'HIT');
+    c.header('X-Latency-Ms', String(Date.now() - start));
     return c.json({ ...cached, cached: true, latencyMs: Date.now() - start });
   }
 
@@ -92,29 +93,23 @@ app.get('/search', async (c) => {
   };
 
   if (q) {
-    const [jio, gaana, yt, sp] = await Promise.allSettled([
-      searchJioSaavn(q, 8),
-      searchGaana(q, 5),
-      searchYouTubeMusic(q, 5),
-      searchSpotifyMetadata(q, 4),
-    ]);
+    try {
+      const yt = await searchYouTubeMusic(q, limit);
+      allTracks.push(...yt);
+    } catch (err) {
+      warnings.push(`YouTube unavailable: ${(err as Error)?.message ?? 'unconfigured'}`);
+    }
 
-    if (jio.status === 'fulfilled') allTracks.push(...jio.value);
-    else warnings.push(`JioSaavn unavailable: ${jio.reason?.message ?? 'offline'}`);
-
-    if (gaana.status === 'fulfilled') allTracks.push(...gaana.value);
-    else warnings.push(`Gaana unavailable: ${gaana.reason?.message ?? 'unconfigured'}`);
-
-    if (yt.status === 'fulfilled') allTracks.push(...yt.value);
-    else warnings.push(`YouTube unavailable: ${yt.reason?.message ?? 'unconfigured'}`);
-
-    if (sp.status === 'fulfilled') allTracks.push(...sp.value);
-    else warnings.push(`Spotify unavailable: ${sp.reason?.message ?? 'unconfigured'}`);
-  }
-
-  if (allTracks.length < 4) {
-    allTracks.push(...searchFallbackCatalog(q));
-    if (q) warnings.push('Supplemented results with built-in opplayer catalog.');
+    // Safety fallback only when YouTube returns zero results (missing key / quota hit)
+    if (allTracks.length === 0) {
+      try {
+        const jio = await searchJioSaavn(q, Math.min(10, limit));
+        allTracks.push(...jio);
+        if (jio.length) warnings.push('YouTube quota/key unavailable — using fallback audio catalog.');
+      } catch (err) {
+        warnings.push(`Fallback catalog unavailable: ${(err as Error)?.message ?? 'offline'}`);
+      }
+    }
   }
 
   const results = deduplicateTracks(allTracks).slice(0, limit);
@@ -131,8 +126,9 @@ app.get('/search', async (c) => {
     latencyMs: Date.now() - start,
   };
 
-  cache.set(cacheKey, payload, 120_000);
+  cache.set(cacheKey, payload, 180_000);
   c.header('X-Cache', 'MISS');
+  c.header('X-Latency-Ms', String(Date.now() - start));
   return c.json(payload);
 });
 
@@ -170,41 +166,15 @@ app.get('/youtube-music', async (c) => {
   });
 });
 
-function cleanTrackTitle(raw: string): string {
-  return raw
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&#039;/g, "'")
-    // Strip pipe / hashtag segments (e.g. "| Video Song | Nithiin...")
-    .split('|')[0]
-    .split('#')[0]
-    // Strip bracketed noise tags
-    .replace(/[\[(][^\]\)]*(official|video|audio|lyric|lyrics|lyrical|4k|hd|uhd|full song|promo|teaser|trailer|status|whatsapp|song|music video|visualizer|remastered|jukebox|ost|bgm|ft\.|feat\.)[^\]\)]*[\])]/gi, ' ')
-    // Strip trailing hyphenated noise (e.g. "- Video Song", "- Official Audio")
-    .replace(/\s[-–—]\s*(official|full|video|audio|lyric|lyrical|music|promo|teaser|4k|hd|song).*$/i, '')
-    // Strip standalone trailing noise words
-    .replace(/\s+(official\s+video|video\s+song|lyrical\s+video|full\s+video\s+song|full\s+song|official\s+audio|audio\s+song|music\s+video)$/i, '')
-    .replace(/["'`]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function cleanArtistName(raw: string): string {
-  return raw
-    .replace(/\s*-\s*Topic$/i, '')
-    .replace(/\s*(official|vevo|music|records|entertainment|audio|t-series|aditya\s+music|lahari\s+music|sony\s+music|saregama|zee\s+music).*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 // Stream URL resolver — ensures CORS-safe audio compatible with crossOrigin="anonymous"
-// Also resolves YouTube (metadata-only) tracks to playable JioSaavn streams.
+// Resolves YouTube tracks to the EXACT matching audio stream using strict title + artist + duration scoring.
 app.get('/stream', async (c) => {
   const trackId = c.req.query('id') || '';
   const rawUrl = c.req.query('url') || '';
   const source = (c.req.query('source') || '').toLowerCase();
   const title = (c.req.query('title') || '').trim();
   const artist = (c.req.query('artist') || '').trim();
+  const targetDuration = Number(c.req.query('duration') || 0);
 
   if (rawUrl) {
     return c.json({
@@ -215,60 +185,74 @@ app.get('/stream', async (c) => {
     });
   }
 
-  // YouTube Data API v3 only returns metadata; resolve matching JioSaavn playable stream
+  const streamCacheKey = `stream:${trackId}:${title.toLowerCase()}:${artist.toLowerCase()}:${Math.round(targetDuration)}`;
+  const cachedStream = cache.get<Record<string, unknown>>(streamCacheKey);
+  if (cachedStream) {
+    c.header('X-Cache', 'HIT');
+    return c.json(cachedStream);
+  }
+
+  // YouTube Data API v3 only returns metadata; resolve strictly matched playable stream
   if (title && (source === 'youtube' || trackId.startsWith('yt-') || !source)) {
-    const cleanedTitle = cleanTrackTitle(title);
-    const cleanedArtist = cleanArtistName(artist);
+    const cleanedTitle = cleanMatchTitle(title);
+    const cleanedArtist = cleanMatchArtist(artist);
     const queries = [
       `${cleanedTitle} ${cleanedArtist}`.trim(),
       cleanedTitle,
       title.split('|')[0].trim(),
     ].filter((q, idx, arr) => q.length >= 2 && arr.indexOf(q) === idx);
 
+    let bestCandidate: Track | null = null;
+    let bestScore = -Infinity;
+
     for (const q of queries) {
       try {
-        const matches = await searchJioSaavn(q, 5);
+        const matches = await searchJioSaavn(q, 8);
         const playable = matches.filter((m) => Boolean(m.streamUrl));
-        if (playable.length) {
-          const titleLower = cleanedTitle.toLowerCase();
-          const best =
-            playable.find((m) => m.title.toLowerCase() === titleLower) ??
-            playable.find(
-              (m) =>
-                titleLower.length >= 3 &&
-                (m.title.toLowerCase().includes(titleLower) ||
-                  titleLower.includes(m.title.toLowerCase())),
-            ) ??
-            playable[0];
-          return c.json({
-            trackId,
-            resolvedFrom: source || 'youtube',
-            resolvedSource: 'jiosaavn',
-            resolvedTitle: best.title,
-            resolvedArtist: best.artist,
-            duration: best.duration,
-            streamUrl: best.streamUrl,
-            corsMode: 'anonymous',
-            acceptRanges: true,
-          });
+        for (const cand of playable) {
+          const score = scoreStreamCandidate(cand, title, artist, targetDuration);
+          if (score > bestScore) {
+            bestScore = score;
+            bestCandidate = cand;
+          }
         }
+        // If we already found a very high-confidence match, return immediately (lower lag!)
+        if (bestCandidate && bestScore >= 72) break;
       } catch {
         // try next cleaned query
       }
     }
+
+    if (bestCandidate?.streamUrl && bestScore >= 20) {
+      const resolvedPayload = {
+        trackId,
+        resolvedFrom: source || 'youtube',
+        resolvedSource: 'jiosaavn',
+        resolvedTitle: bestCandidate.title,
+        resolvedArtist: bestCandidate.artist,
+        matchScore: bestScore,
+        duration: bestCandidate.duration,
+        streamUrl: bestCandidate.streamUrl,
+        corsMode: 'anonymous',
+        acceptRanges: true,
+      };
+      cache.set(streamCacheKey, resolvedPayload, 30 * 60 * 1000);
+      c.header('X-Cache', 'MISS');
+      return c.json(resolvedPayload);
+    }
+
+    return c.json(
+      {
+        error: 'No exact playable audio match found',
+        trackId,
+        bestScore,
+        streamUrl: null,
+      },
+      404,
+    );
   }
 
-  const demo = FALLBACK_CATALOG.find((t) => t.id === trackId);
-  if (demo) {
-    return c.json({
-      trackId,
-      streamUrl: null,
-      isDemoSynth: true,
-      synthPreset: demo.synthPreset,
-      corsMode: 'anonymous',
-    });
-  }
-  return c.json({ error: 'Track stream not found', trackId }, 404);
+  return c.json({ error: 'Track stream not found', trackId, streamUrl: null }, 404);
 });
 
 // Audio CORS proxy with Range request forwarding for Web Audio API beat analysis
@@ -311,11 +295,14 @@ app.get('/proxy/audio', async (c) => {
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
   headers.set('Accept-Ranges', 'bytes');
-  const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
+  const contentType = c.req.query('download') === '1'
+    ? 'audio/mpeg'
+    : (upstream.headers.get('content-type') || 'audio/mpeg');
   headers.set('Content-Type', contentType);
   if (c.req.query('download') === '1') {
     const rawName = (c.req.query('filename') || 'opplayer-track.mp3').replace(/["\r\n\\/:*?<>|]/g, '_');
-    headers.set('Content-Disposition', `attachment; filename="${rawName}"`);
+    const mp3Name = rawName.toLowerCase().endsWith('.mp3') ? rawName : `${rawName.replace(/\.[^.]+$/, '')}.mp3`;
+    headers.set('Content-Disposition', `attachment; filename="${mp3Name}"`);
   }
   const contentRange = upstream.headers.get('content-range');
   if (contentRange) headers.set('Content-Range', contentRange);

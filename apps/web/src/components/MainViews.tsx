@@ -4,11 +4,16 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Disc3,
   Download,
   FolderOpen,
   Heart,
+  Layers,
+  LayoutGrid,
+  List,
   ListMusic,
   Loader2,
   Pause,
@@ -28,16 +33,387 @@ import {
 } from 'lucide-react';
 import type {
   AudioQuality,
+  CardViewMode,
   DownloadItem,
   Playlist,
   RoomChatMessage,
   RoomParticipant,
   Track,
-  TrackSource,
 } from '@have-n/shared';
-import { fetchYouTubeMusic, fixLocalMetadata, searchTracks } from '../lib/api';
+import { fixLocalMetadata, searchTracks } from '../lib/api';
+import type { SavedDownloadedTrack } from '../lib/download';
 import { hapticDouble, hapticLight, hapticMedium } from '../lib/haptics';
-import { formatTime } from '../lib/storage';
+import { formatBytes, formatTime } from '../lib/storage';
+
+const CARD_VIEW_KEY = 'opplayer_card_view_v1';
+
+function loadCardViewMode(): CardViewMode {
+  try {
+    const v = localStorage.getItem(CARD_VIEW_KEY);
+    if (v === 'grid' || v === 'stack' || v === 'list') return v;
+  } catch {
+    // ignore
+  }
+  return 'grid';
+}
+
+function saveCardViewMode(mode: CardViewMode): void {
+  try {
+    localStorage.setItem(CARD_VIEW_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export function ViewModeSwitcher({
+  value,
+  onChange,
+}: {
+  value: CardViewMode;
+  onChange: (mode: CardViewMode) => void;
+}) {
+  const options: Array<{ id: CardViewMode; label: string; icon: React.ReactNode }> = [
+    { id: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
+    { id: 'stack', label: 'Stack', icon: <Layers size={13} /> },
+    { id: 'list', label: 'List', icon: <List size={13} /> },
+  ];
+  return (
+    <div className="view-mode-switcher" role="group" aria-label="Card view layout">
+      {options.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          className={`view-mode-btn ${value === opt.id ? 'active' : ''}`}
+          aria-pressed={value === opt.id}
+          title={`${opt.label} view`}
+          onClick={() => {
+            hapticLight();
+            saveCardViewMode(opt.id);
+            onChange(opt.id);
+          }}
+        >
+          {opt.icon}
+          <span>{opt.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TrackCollectionView({
+  tracks,
+  mode,
+  currentTrackId,
+  favorites,
+  downloadedIds,
+  downloadStates,
+  onPlayTrack,
+  onToggleFavorite,
+  onEnqueueDownload,
+  onAfterPlay,
+}: {
+  tracks: Track[];
+  mode: CardViewMode;
+  currentTrackId?: string | null;
+  favorites: Track[];
+  downloadedIds: string[];
+  downloadStates?: Record<string, 'loading' | 'done' | 'error'>;
+  onPlayTrack: (t: Track, startRadio?: boolean) => void;
+  onToggleFavorite: (t: Track) => void;
+  onEnqueueDownload: (t: Track, q: AudioQuality) => void;
+  onAfterPlay?: (t: Track) => void;
+}) {
+  const [stackIdx, setStackIdx] = useState(0);
+  const touchStartRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (stackIdx >= tracks.length) setStackIdx(0);
+  }, [tracks.length, stackIdx]);
+
+  if (!tracks.length) return null;
+
+  const isDl = (id: string) => downloadedIds.includes(id) || downloadStates?.[id] === 'done';
+  const isDlLoading = (id: string) => downloadStates?.[id] === 'loading';
+
+  if (mode === 'stack') {
+    const safeIdx = ((stackIdx % tracks.length) + tracks.length) % tracks.length;
+    const front = tracks[safeIdx];
+    const deck = [0, 1, 2, 3]
+      .filter((offset) => offset < tracks.length)
+      .map((offset) => ({
+        offset,
+        track: tracks[(safeIdx + offset) % tracks.length],
+      }))
+      .reverse();
+
+    const step = (delta: number) => {
+      hapticLight();
+      setStackIdx((i) => (i + delta + tracks.length) % tracks.length);
+    };
+
+    return (
+      <div
+        className="card-stack-wrap"
+        onTouchStart={(e) => {
+          touchStartRef.current = e.touches[0].clientX;
+        }}
+        onTouchEnd={(e) => {
+          if (touchStartRef.current === null) return;
+          const dx = e.changedTouches[0].clientX - touchStartRef.current;
+          touchStartRef.current = null;
+          if (Math.abs(dx) > 45) step(dx < 0 ? 1 : -1);
+        }}
+      >
+        <div className="card-stack-stage">
+          {deck.map(({ offset, track: t }) => {
+            const isFront = offset === 0;
+            const translateX = offset * 18;
+            const translateY = offset * 8;
+            const scale = 1 - offset * 0.055;
+            const rotate = offset * 2.4;
+            const opacity = 1 - offset * 0.2;
+            const fav = favorites.some((f) => f.id === t.id);
+            return (
+              <article
+                key={`${t.id}-${offset}`}
+                className={`stack-card ${isFront ? 'front' : ''} ${currentTrackId === t.id ? 'active' : ''}`}
+                style={{
+                  zIndex: 10 - offset,
+                  transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${scale}) rotate(${rotate}deg)`,
+                  opacity,
+                }}
+                onClick={() => {
+                  if (!isFront) {
+                    step(1);
+                    return;
+                  }
+                  hapticLight();
+                  onAfterPlay?.(t);
+                  onPlayTrack(t, true);
+                }}
+              >
+                <img src={t.artworkUrl} alt={t.title} className="stack-card-art" />
+                <div className="stack-card-scrim" />
+                <div className="stack-card-body">
+                  <div>
+                    <strong>{t.title}</strong>
+                    <span>{t.artist}</span>
+                  </div>
+                  {isFront && (
+                    <div className="stack-card-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 34, height: 34 }}
+                        onClick={() => {
+                          hapticMedium();
+                          onToggleFavorite(t);
+                        }}
+                        aria-label="Favorite"
+                      >
+                        <Heart size={15} fill={fav ? '#fb7185' : 'none'} color={fav ? '#fb7185' : 'currentColor'} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ${isDl(t.id) ? 'active' : ''}`}
+                        style={{ width: 34, height: 34 }}
+                        disabled={isDlLoading(t.id)}
+                        onClick={() => {
+                          hapticDouble();
+                          onEnqueueDownload(t, '320kbps');
+                        }}
+                        aria-label="Download MP3"
+                      >
+                        {isDlLoading(t.id) ? (
+                          <Loader2 size={15} className="spin-icon" />
+                        ) : isDl(t.id) ? (
+                          <CheckCircle2 size={15} color="#34d399" />
+                        ) : (
+                          <Download size={15} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="play-btn"
+                        onClick={() => {
+                          hapticMedium();
+                          onAfterPlay?.(t);
+                          onPlayTrack(t, true);
+                        }}
+                        aria-label={`Play ${t.title}`}
+                      >
+                        <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+        <div className="card-stack-nav">
+          <button type="button" className="icon-btn" style={{ width: 34, height: 34 }} onClick={() => step(-1)} aria-label="Previous card">
+            <ChevronLeft size={16} />
+          </button>
+          <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+            {safeIdx + 1} / {tracks.length} · {front.title.slice(0, 22)}
+          </span>
+          <button type="button" className="icon-btn" style={{ width: 34, height: 34 }} onClick={() => step(1)} aria-label="Next card">
+            <ChevronRight size={16} />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'list') {
+    return (
+      <div className="track-list-stack">
+        {tracks.map((t) => {
+          const isFav = favorites.some((f) => f.id === t.id);
+          const isCurrent = currentTrackId === t.id;
+          return (
+            <div key={t.id} className={`track-row ${isCurrent ? 'current-row' : ''}`}>
+              <img
+                src={t.artworkUrl}
+                alt={t.title}
+                onClick={() => {
+                  hapticLight();
+                  onAfterPlay?.(t);
+                  onPlayTrack(t, true);
+                }}
+                style={{ cursor: 'pointer' }}
+              />
+              <div
+                className="track-row-info"
+                onClick={() => {
+                  hapticLight();
+                  onAfterPlay?.(t);
+                  onPlayTrack(t, true);
+                }}
+                style={{ cursor: 'pointer' }}
+              >
+                <strong>{t.title}</strong>
+                <span>{t.artist}</span>
+              </div>
+              {t.duration > 0 && <span className="track-dur">{formatTime(t.duration)}</span>}
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 30, height: 30 }}
+                onClick={() => {
+                  hapticMedium();
+                  onToggleFavorite(t);
+                }}
+                aria-label="Favorite"
+              >
+                <Heart size={13} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${isDl(t.id) ? 'active' : ''}`}
+                style={{ width: 30, height: 30 }}
+                disabled={isDlLoading(t.id)}
+                onClick={() => {
+                  hapticDouble();
+                  onEnqueueDownload(t, '320kbps');
+                }}
+                title={isDl(t.id) ? 'Downloaded' : 'Download MP3'}
+              >
+                {isDlLoading(t.id) ? (
+                  <Loader2 size={13} className="spin-icon" />
+                ) : isDl(t.id) ? (
+                  <CheckCircle2 size={13} color="#34d399" />
+                ) : (
+                  <Download size={13} />
+                )}
+              </button>
+              <button
+                type="button"
+                className="pill-btn accent"
+                style={{ height: 30, padding: '0 10px' }}
+                onClick={() => {
+                  hapticLight();
+                  onAfterPlay?.(t);
+                  onPlayTrack(t, true);
+                }}
+                aria-label={`Play ${t.title}`}
+              >
+                <Play size={12} fill="currentColor" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="media-grid">
+      {tracks.map((t) => {
+        const isCurrent = currentTrackId === t.id;
+        const isFav = favorites.some((f) => f.id === t.id);
+        return (
+          <article key={t.id} className={`media-card ${isCurrent ? 'active' : ''}`}>
+            <div
+              className="media-card-art-wrap"
+              onClick={() => {
+                hapticLight();
+                onAfterPlay?.(t);
+                onPlayTrack(t, true);
+              }}
+            >
+              <img src={t.artworkUrl} alt={t.title} loading="lazy" />
+              <button type="button" className="media-play-fab" aria-label={`Play ${t.title}`}>
+                <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+              </button>
+            </div>
+            <div className="media-card-meta">
+              <strong title={t.title}>{t.title}</strong>
+              <span title={t.artist}>{t.artist}</span>
+            </div>
+            <div className="media-card-actions">
+              <span className="badge muted">{t.duration > 0 ? formatTime(t.duration) : 'YouTube'}</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  onClick={() => {
+                    hapticMedium();
+                    onToggleFavorite(t);
+                  }}
+                  title="Favorite"
+                >
+                  <Heart size={13} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn ${isDl(t.id) ? 'active' : ''}`}
+                  style={{ width: 28, height: 28 }}
+                  disabled={isDlLoading(t.id)}
+                  onClick={() => {
+                    hapticDouble();
+                    onEnqueueDownload(t, '320kbps');
+                  }}
+                  title={isDl(t.id) ? 'Downloaded' : 'Download MP3'}
+                >
+                  {isDlLoading(t.id) ? (
+                    <Loader2 size={13} className="spin-icon" />
+                  ) : isDl(t.id) ? (
+                    <CheckCircle2 size={13} color="#34d399" />
+                  ) : (
+                    <Download size={13} />
+                  )}
+                </button>
+              </div>
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
 
 interface AutoMix {
   id: string;
@@ -80,6 +456,7 @@ export function DiscoverView({
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
 
   const seedQuery = useMemo(() => {
     if (youtubeSeeds.length) return youtubeSeeds[0];
@@ -95,15 +472,15 @@ export function DiscoverView({
 
     Promise.all([
       searchTracks(seedQuery, { limit: 12 }),
-      fetchYouTubeMusic('trending telugu music 2026', 8),
+      searchTracks('trending music hits 2026', { limit: 10 }),
     ])
       .then(([recRes, ytRes]) => {
         if (cancelled) return;
         const recentIds = new Set(recentlyPlayed.map((t) => t.id));
         const recFiltered = recRes.results.filter((t) => !recentIds.has(t.id));
         setRecommended(recFiltered.length ? recFiltered : recRes.results);
-        setTrending(ytRes);
-        if (!recRes.results.length && !ytRes.length && recRes.warnings.length) {
+        setTrending(ytRes.results);
+        if (!recRes.results.length && !ytRes.results.length && recRes.warnings.length) {
           setErrorMsg(recRes.warnings[0]);
         }
       })
@@ -318,6 +695,7 @@ export function DiscoverView({
           <h3 className="home-section-title">
             <Radio size={16} /> {recentlyPlayed.length ? 'Recommended For You' : 'Trending Songs'}
           </h3>
+          <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
         </div>
 
         {errorMsg && (
@@ -337,75 +715,17 @@ export function DiscoverView({
             </div>
           </div>
         ) : (
-          <div className="media-grid">
-            {(recommended.length ? recommended : trending).map((t) => {
-              const isCurrent = currentTrack?.id === t.id;
-              const isFav = favorites.some((f) => f.id === t.id);
-              return (
-                <article key={t.id} className={`media-card ${isCurrent ? 'active' : ''}`}>
-                  <div
-                    className="media-card-art-wrap"
-                    onClick={() => {
-                      hapticLight();
-                      onPlayTrack(t, true);
-                    }}
-                  >
-                    <img src={t.artworkUrl} alt={t.title} />
-                    <span className="source-badge">{t.source}</span>
-                    <button type="button" className="media-play-fab" aria-label={`Play ${t.title}`}>
-                      <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
-                    </button>
-                  </div>
-                  <div className="media-card-meta">
-                    <strong title={t.title}>{t.title}</strong>
-                    <span title={t.artist}>{t.artist}</span>
-                  </div>
-                  <div className="media-card-actions">
-                    <span className="badge muted">{t.language || t.genre || t.source}</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 28, height: 28 }}
-                        onClick={() => {
-                          hapticMedium();
-                          onToggleFavorite(t);
-                        }}
-                        title="Favorite"
-                      >
-                        <Heart size={13} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`icon-btn ${downloadedIds.includes(t.id) || downloadStates[t.id] === 'done' ? 'active' : ''}`}
-                        style={{ width: 28, height: 28 }}
-                        disabled={downloadStates[t.id] === 'loading'}
-                        onClick={() => {
-                          hapticDouble();
-                          onEnqueueDownload(t, '320kbps');
-                        }}
-                        title={
-                          downloadStates[t.id] === 'loading'
-                            ? 'Downloading...'
-                            : downloadedIds.includes(t.id) || downloadStates[t.id] === 'done'
-                              ? 'Downloaded'
-                              : 'Download'
-                        }
-                      >
-                        {downloadStates[t.id] === 'loading' ? (
-                          <Loader2 size={13} className="spin-icon" />
-                        ) : downloadedIds.includes(t.id) || downloadStates[t.id] === 'done' ? (
-                          <CheckCircle2 size={13} color="#34d399" />
-                        ) : (
-                          <Download size={13} />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+          <TrackCollectionView
+            tracks={recommended.length ? recommended : trending}
+            mode={viewMode}
+            currentTrackId={currentTrack?.id}
+            favorites={favorites}
+            downloadedIds={downloadedIds}
+            downloadStates={downloadStates}
+            onPlayTrack={onPlayTrack}
+            onToggleFavorite={onToggleFavorite}
+            onEnqueueDownload={onEnqueueDownload}
+          />
         )}
       </section>
     </div>
@@ -454,23 +774,25 @@ function saveRecentSearches(items: string[]): void {
 }
 
 /* ==========================================================================
-   SEARCH VIEW (JioSaavn, Gaana, YouTube Music-only + Live Auto-Suggest + Recent Searches)
+   SEARCH VIEW (YouTube-Only + Letter-by-Letter Live Suggest + Cache + View Switcher)
    ========================================================================== */
 export function SearchView({
   favorites,
   downloadedIds,
+  downloadStates,
   onPlayTrack,
   onToggleFavorite,
   onEnqueueDownload,
 }: {
   favorites: Track[];
   downloadedIds: string[];
+  downloadStates?: Record<string, 'loading' | 'done' | 'error'>;
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
   onToggleFavorite: (t: Track) => void;
   onEnqueueDownload: (t: Track, q: AudioQuality) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<'all' | TrackSource>('all');
+  const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
   const [results, setResults] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
@@ -539,7 +861,7 @@ export function SearchView({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  // Debounced live autocomplete (~200ms) with AbortController
+  // Debounced letter-by-letter live autocomplete (150ms) with AbortController
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -570,7 +892,7 @@ export function SearchView({
         .finally(() => {
           if (!controller.signal.aborted) setSuggestLoading(false);
         });
-    }, 200);
+    }, 150);
 
     return () => {
       clearTimeout(timer);
@@ -580,7 +902,7 @@ export function SearchView({
   // Cancel any in-flight suggest call on unmount
   useEffect(() => () => suggestAbortRef.current?.abort(), []);
 
-  const visible = sourceFilter === 'all' ? results : results.filter((t) => t.source === sourceFilter);
+  const visible = results;
 
   const handleSelectSuggestion = (track: Track) => {
     hapticLight();
@@ -611,10 +933,15 @@ export function SearchView({
   return (
     <div className="page-view">
       <div className="panel-card" style={{ position: 'relative', zIndex: 15 }}>
-        <h2 style={{ margin: 0, fontFamily: 'var(--font-display)' }}>Search Music</h2>
-        <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-          Aggregating JioSaavn, Gaana, and strict YouTube Music-only (videoCategoryId=10).
-        </p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div>
+            <h2 style={{ margin: 0, fontFamily: 'var(--font-display)' }}>Search Music</h2>
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              Powered by YouTube Music · Instant letter-by-letter matching
+            </p>
+          </div>
+          <span className="badge ok">YouTube</span>
+        </div>
 
         <div ref={searchWrapRef} className="search-suggest-wrap">
           <form
@@ -680,9 +1007,7 @@ export function SearchView({
                     <img src={item.artworkUrl} alt={item.title} className="suggest-thumb" />
                     <div className="suggest-meta">
                       <strong>{item.title}</strong>
-                      <span>
-                        {item.artist} · {item.source.toUpperCase()}
-                      </span>
+                      <span>{item.artist}</span>
                     </div>
                     <button
                       type="button"
@@ -708,20 +1033,7 @@ export function SearchView({
         </div>
 
         <div className="chip-grid">
-          {(['all', 'jiosaavn', 'gaana', 'youtube', 'spotify', 'demo'] as const).map((src) => (
-            <button
-              key={src}
-              type="button"
-              className={`chip ${sourceFilter === src ? 'active' : ''}`}
-              onClick={() => setSourceFilter(src)}
-            >
-              {src === 'all' ? 'All Sources' : src.toUpperCase()}
-            </button>
-          ))}
-        </div>
-
-        <div className="chip-grid">
-          {['Telugu melody', 'Tollywood synth', 'Lo-Fi', 'Sid Sriram', 'Ambient'].map((chip) => (
+          {['Telugu melody', 'Anirudh hits', 'Lo-Fi chill', 'Sid Sriram', 'AR Rahman'].map((chip) => (
             <button
               key={chip}
               type="button"
@@ -788,59 +1100,42 @@ export function SearchView({
       )}
 
       <div className="panel-card">
-        <h3 className="panel-card-title">
-          <span>Results ({visible.length})</span>
-          <span className="badge ok">Click Play → Auto-Radio</span>
-        </h3>
-        <div className="track-list-stack">
-          {visible.length === 0 ? (
-            <div style={{ padding: '20px 8px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
-              {loading ? 'Searching live catalogs...' : 'Type a song, artist, or album above to search real tracks.'}
-            </div>
-          ) : visible.map((t) => {
-            const isFav = favorites.some((f) => f.id === t.id);
-            return (
-              <div key={t.id} className="track-row">
-                <img src={t.artworkUrl} alt={t.title} />
-                <div className="track-row-info">
-                  <strong>{t.title}</strong>
-                  <span>
-                    {t.artist} · {t.album} · {t.source.toUpperCase()} {t.language ? `· ${t.language}` : ''}
-                  </span>
-                </div>
-                <span className="track-dur">{formatTime(t.duration)}</span>
-                <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onToggleFavorite(t)}>
-                  <Heart size={14} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn ${downloadedIds.includes(t.id) ? 'active' : ''}`}
-                  style={{ width: 32, height: 32 }}
-                  onClick={() => onEnqueueDownload(t, '320kbps')}
-                  title={downloadedIds.includes(t.id) ? 'Downloaded' : 'Download'}
-                >
-                  {downloadedIds.includes(t.id) ? (
-                    <CheckCircle2 size={14} color="#34d399" />
-                  ) : (
-                    <Download size={14} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn accent"
-                  style={{ height: 32, padding: '0 12px' }}
-                  onClick={() => {
-                    hapticLight();
-                    pushRecentSearch(query.trim() || t.title);
-                    onPlayTrack(t, true);
-                  }}
-                >
-                  <Play size={13} fill="currentColor" /> Play
-                </button>
-              </div>
-            );
-          })}
+        <div className="section-head">
+          <h3 className="panel-card-title" style={{ margin: 0 }}>
+            <span>Results ({visible.length})</span>
+            <span className="badge ok">Tap Play → Exact Match</span>
+          </h3>
+          <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
         </div>
+        {loading ? (
+          <div className="track-list-stack">
+            {Array.from({ length: 5 }, (_, i) => (
+              <div key={`sr-skel-${i}`} className="track-row" aria-hidden="true">
+                <div className="skeleton-block" style={{ width: 44, height: 44, flexShrink: 0 }} />
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div className="skeleton-block skeleton-line" />
+                  <div className="skeleton-block skeleton-line short" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : visible.length === 0 ? (
+          <div style={{ padding: '20px 8px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+            Type a single letter above to discover tracks instantly.
+          </div>
+        ) : (
+          <TrackCollectionView
+            tracks={visible}
+            mode={viewMode}
+            favorites={favorites}
+            downloadedIds={downloadedIds}
+            downloadStates={downloadStates}
+            onPlayTrack={onPlayTrack}
+            onToggleFavorite={onToggleFavorite}
+            onEnqueueDownload={onEnqueueDownload}
+            onAfterPlay={(t) => pushRecentSearch(query.trim() || t.title)}
+          />
+        )}
       </div>
     </div>
   );
@@ -855,9 +1150,14 @@ export function LibraryView({
   playlists,
   localTracks,
   downloads,
+  downloadedTracks,
+  downloadedIds,
   onPlayTrack,
+  onPlayDownloadedTrack,
+  onDeleteDownloadedTrack,
   onPlayQueue,
   onToggleFavorite,
+  onEnqueueDownload,
   onCreatePlaylist,
   onRenamePlaylist,
   onDeletePlaylist,
@@ -873,9 +1173,14 @@ export function LibraryView({
   playlists: Playlist[];
   localTracks: Track[];
   downloads: DownloadItem[];
+  downloadedTracks: SavedDownloadedTrack[];
+  downloadedIds: string[];
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
+  onPlayDownloadedTrack: (item: SavedDownloadedTrack) => void;
+  onDeleteDownloadedTrack: (trackId: string) => void;
   onPlayQueue: (tracks: Track[], shuffle?: boolean) => void;
   onToggleFavorite: (t: Track) => void;
+  onEnqueueDownload: (t: Track, q: AudioQuality) => void;
   onCreatePlaylist: (name: string) => void;
   onRenamePlaylist: (id: string, name: string) => void;
   onDeletePlaylist: (id: string) => void;
@@ -886,7 +1191,8 @@ export function LibraryView({
   onToggleDownloadPause: (id: string) => void;
   onRemoveDownload: (id: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<'favorites' | 'playlists' | 'local' | 'downloads'>('favorites');
+  const [subTab, setSubTab] = useState<'favorites' | 'downloads' | 'playlists' | 'local'>('favorites');
+  const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
   const [newPlName, setNewPlName] = useState('');
   const [editingPlId, setEditingPlId] = useState<string | null>(null);
   const [editingPlName, setEditingPlName] = useState('');
@@ -938,9 +1244,12 @@ export function LibraryView({
     <div className="page-view">
       <div className="section-head">
         <h2>Your Library</h2>
-        <div className="chip-grid">
+        <div className="chip-grid" style={{ alignItems: 'center' }}>
           <button type="button" className={`chip ${subTab === 'favorites' ? 'active' : ''}`} onClick={() => setSubTab('favorites')}>
             Favorites ({favorites.length})
+          </button>
+          <button type="button" className={`chip ${subTab === 'downloads' ? 'active' : ''}`} onClick={() => setSubTab('downloads')}>
+            Downloaded ({downloadedTracks.length})
           </button>
           <button type="button" className={`chip ${subTab === 'playlists' ? 'active' : ''}`} onClick={() => setSubTab('playlists')}>
             Playlists ({playlists.length})
@@ -948,9 +1257,9 @@ export function LibraryView({
           <button type="button" className={`chip ${subTab === 'local' ? 'active' : ''}`} onClick={() => setSubTab('local')}>
             Local Files ({localTracks.length})
           </button>
-          <button type="button" className={`chip ${subTab === 'downloads' ? 'active' : ''}`} onClick={() => setSubTab('downloads')}>
-            Downloads ({downloads.length})
-          </button>
+          {(subTab === 'favorites' || subTab === 'downloads') && (
+            <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
+          )}
         </div>
       </div>
 
@@ -984,24 +1293,19 @@ export function LibraryView({
           )}
           {favorites.length === 0 ? (
             <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.86rem' }}>
-              No liked songs yet. Tap the heart icon on any track to collect it here.
+              No liked songs yet. Tap the star icon on any track to collect it here.
             </p>
           ) : (
-            favorites.map((t) => (
-              <div key={t.id} className="track-row">
-                <img src={t.artworkUrl} alt={t.title} />
-                <div className="track-row-info">
-                  <strong>{t.title}</strong>
-                  <span>{t.artist} · {formatTime(t.duration)}</span>
-                </div>
-                <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => onToggleFavorite(t)}>
-                  <Heart size={14} fill="#fb7185" color="#fb7185" />
-                </button>
-                <button type="button" className="pill-btn accent" style={{ height: 32, padding: '0 12px' }} onClick={() => onPlayTrack(t, true)}>
-                  <Play size={13} fill="currentColor" />
-                </button>
-              </div>
-            ))
+            <TrackCollectionView
+              tracks={favorites}
+              mode={viewMode}
+              currentTrackId={currentTrack?.id}
+              favorites={favorites}
+              downloadedIds={downloadedIds}
+              onPlayTrack={onPlayTrack}
+              onToggleFavorite={onToggleFavorite}
+              onEnqueueDownload={onEnqueueDownload}
+            />
           )}
         </div>
       )}
@@ -1214,34 +1518,116 @@ export function LibraryView({
 
       {subTab === 'downloads' && (
         <div className="panel-card">
-          {downloads.length === 0 ? (
-            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              No active downloads. Click the download button on any track in Discover or Search.
+          <div className="section-head">
+            <h3 className="panel-card-title" style={{ margin: 0 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <CheckCircle2 size={14} color="#34d399" /> Downloaded MP3 Folder ({downloadedTracks.length})
+              </span>
+            </h3>
+            {downloadedTracks.length > 0 && (
+              <button
+                type="button"
+                className="pill-btn accent"
+                style={{ height: 32, fontSize: '0.76rem' }}
+                onClick={() => {
+                  hapticMedium();
+                  onPlayQueue(downloadedTracks.map((d) => d.track), false);
+                }}
+              >
+                <Play size={13} fill="currentColor" /> Play All
+              </button>
+            )}
+          </div>
+
+          {downloads.some((d) => d.status === 'downloading' || d.status === 'paused') && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {downloads
+                .filter((d) => d.status === 'downloading' || d.status === 'paused')
+                .map((d) => (
+                  <div key={d.id} className="track-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <div className="track-row-info">
+                        <strong>{d.track.title}</strong>
+                        <span>MP3 · {d.status.toUpperCase()} · {Math.round(d.progress)}%</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => onToggleDownloadPause(d.id)}>
+                          {d.status === 'paused' ? <Play size={12} /> : <Pause size={12} />}
+                        </button>
+                        <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => onRemoveDownload(d.id)}>
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="dl-progress-bar">
+                      <div style={{ width: `${d.progress}%` }} />
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {downloadedTracks.length === 0 ? (
+            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+              No saved MP3 tracks yet. Use Download MP3 from the player &bull;&bull;&bull; menu or any song row.
             </p>
           ) : (
-            downloads.map((d) => (
-              <div key={d.id} className="track-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <div className="track-row-info">
-                    <strong>{d.track.title}</strong>
-                    <span>{d.quality} · {d.status.toUpperCase()} · {Math.round(d.progress)}%</span>
+            <div className="track-list-stack">
+              {downloadedTracks.map((item) => (
+                <div key={item.track.id} className={`track-row ${currentTrack?.id === item.track.id ? 'current-row' : ''}`}>
+                  <img
+                    src={item.track.artworkUrl}
+                    alt={item.track.title}
+                    onClick={() => {
+                      hapticLight();
+                      onPlayDownloadedTrack(item);
+                    }}
+                    style={{ cursor: 'pointer' }}
+                  />
+                  <div
+                    className="track-row-info"
+                    onClick={() => {
+                      hapticLight();
+                      onPlayDownloadedTrack(item);
+                    }}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {item.track.title}
+                      <CheckCircle2 size={13} color="#34d399" />
+                    </strong>
+                    <span>
+                      {item.track.artist} · {item.sizeBytes ? formatBytes(item.sizeBytes) : 'MP3'}
+                      {item.cachedOffline ? ' · Offline Ready' : ' · Saved'}
+                    </span>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {d.status !== 'completed' && (
-                      <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => onToggleDownloadPause(d.id)}>
-                        {d.status === 'paused' ? <Play size={12} /> : <Pause size={12} />}
-                      </button>
-                    )}
-                    <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => onRemoveDownload(d.id)}>
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 30, height: 30 }}
+                    title="Delete from Downloaded folder"
+                    onClick={() => {
+                      hapticLight();
+                      onDeleteDownloadedTrack(item.track.id);
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn accent"
+                    style={{ height: 30, padding: '0 10px' }}
+                    onClick={() => {
+                      hapticLight();
+                      onPlayDownloadedTrack(item);
+                    }}
+                    aria-label={`Play ${item.track.title}`}
+                  >
+                    <Play size={12} fill="currentColor" />
+                  </button>
                 </div>
-                <div className="dl-progress-bar">
-                  <div style={{ width: `${d.progress}%` }} />
-                </div>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </div>
       )}

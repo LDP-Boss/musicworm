@@ -47,7 +47,7 @@ import { NowPlayingView } from './components/NowPlayingView';
 import { ParticleCanvas } from './components/ParticleCanvas';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { EQ_PRESETS } from './data/catalog';
-import { DEFAULT_THEME_ID } from './data/themes';
+import { DEFAULT_THEME_ID, normalizeThemeId } from './data/themes';
 import {
   fetchRadioRecommendations,
   fetchTrackLyrics,
@@ -58,7 +58,14 @@ import {
 } from './lib/api';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
 import { applyAlbumArtSync, type ArtworkPalette, extractArtworkPalette } from './lib/colorSync';
-import { downloadTrackFile, loadDownloadedIds } from './lib/download';
+import {
+  downloadTrackFile,
+  getOfflinePlaybackUrl,
+  loadDownloadedIds,
+  loadDownloadedTracks,
+  removeDownloadedTrack,
+  type SavedDownloadedTrack,
+} from './lib/download';
 import {
   hapticDouble,
   hapticLight,
@@ -116,6 +123,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
     blurIntensity: 0.45,
   },
   lyricScale: 1,
+  navAnimation: 'spring',
 };
 
 const DEFAULT_EQUALIZER: EqualizerSettings = {
@@ -131,39 +139,11 @@ const DEFAULT_CROSSFADE: CrossfadeSettings = {
 
 const INITIAL_SERVICES: ConnectedService[] = [
   {
-    id: 'jiosaavn',
-    name: 'JioSaavn',
-    connected: true,
-    status: 'online',
-    note: 'Primary streaming & Telugu / regional catalog',
-  },
-  {
-    id: 'gaana',
-    name: 'Gaana',
-    connected: false,
-    status: 'disconnected',
-    note: 'Secondary regional catalog fallback',
-  },
-  {
     id: 'youtube',
-    name: 'YouTube Data API v3',
+    name: 'YouTube Music (Primary Source)',
     connected: true,
     status: 'online',
-    note: 'Music-only (videoCategoryId=10) discovery & search',
-  },
-  {
-    id: 'spotify',
-    name: 'Spotify Web API',
-    connected: false,
-    status: 'limited',
-    note: 'Metadata & playlist import only (Development Mode safe)',
-  },
-  {
-    id: 'lastfm',
-    name: 'Last.fm API',
-    connected: false,
-    status: 'disconnected',
-    note: 'track.getSimilar & artist.getSimilar radio seeds',
+    note: 'Sole primary catalog for search, metadata, artwork & music recommendations (videoCategoryId=10)',
   },
 ];
 
@@ -230,10 +210,15 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<NavView>('discover');
 
-  const [appearance, setAppearance] = useState<AppearanceSettings>(() => ({
-    ...DEFAULT_APPEARANCE,
-    ...readWithFallback<Partial<AppearanceSettings>>('opplayer:appearance', 'musicworm:appearance', {}),
-  }));
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() => {
+    const saved = readWithFallback<Partial<AppearanceSettings>>('opplayer:appearance', 'musicworm:appearance', {});
+    return {
+      ...DEFAULT_APPEARANCE,
+      ...saved,
+      themeId: normalizeThemeId(saved.themeId),
+      navAnimation: saved.navAnimation || 'spring',
+    };
+  });
   const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() => isHapticsEnabled());
   const [equalizer, setEqualizer] = useState<EqualizerSettings>(() => {
     const saved = readWithFallback<Partial<EqualizerSettings>>('opplayer:equalizer', 'musicworm:equalizer', {});
@@ -263,7 +248,12 @@ export default function App() {
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [downloadedIds, setDownloadedIds] = useState<string[]>(() => loadDownloadedIds());
+  const [downloadedTracks, setDownloadedTracks] = useState<SavedDownloadedTrack[]>(() => loadDownloadedTracks());
   const [downloadStates, setDownloadStates] = useState<Record<string, 'loading' | 'done' | 'error'>>({});
+  const [playingFromLabel, setPlayingFromLabel] = useState<string>('Playing from Queue');
+  const [sleepTimerLabel, setSleepTimerLabel] = useState<string | null>(null);
+  const sleepTimerRef = useRef<number | null>(null);
+  const sleepAtEndOfTrackRef = useRef(false);
   const [artworkPalette, setArtworkPalette] = useState<ArtworkPalette | null>(null);
   const [youtubeSeeds, setYoutubeSeeds] = useState<string[]>([]);
   const [services, setServices] = useState<ConnectedService[]>(INITIAL_SERVICES);
@@ -516,8 +506,9 @@ export default function App() {
 
   const applyAppearanceToDom = useCallback(
     (appCfg: AppearanceSettings, track: Track | null) => {
-      document.documentElement.setAttribute('data-theme', appCfg.themeId);
+      document.documentElement.setAttribute('data-theme', normalizeThemeId(appCfg.themeId));
       document.documentElement.setAttribute('data-mode', appCfg.colorMode);
+      document.documentElement.setAttribute('data-nav-anim', appCfg.navAnimation || 'spring');
       applyAlbumArtSync(appCfg.albumArtSync, track);
     },
     [],
@@ -711,8 +702,17 @@ export default function App() {
       if (prepared.streamUrl || prepared.source === 'local') {
         startPlayback(prepared);
       } else {
+        // Immediately stop & clear stale audio so the previous song never keeps playing under new artwork
+        audioEngine.stopAndReset();
         setIsPlaying(false);
-        void resolveTrackStream(prepared).then(startPlayback);
+        void resolveTrackStream(prepared).then((resolved) => {
+          if (reqId !== playRequestRef.current) return;
+          if (!resolved.streamUrl) {
+            showVolumeToast('No exact audio match found for this track');
+            return;
+          }
+          startPlayback(resolved);
+        });
       }
     },
     [autoplayRadio, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
@@ -926,6 +926,13 @@ export default function App() {
   useEffect(() => {
     audioEngine.setOnEnded(() => {
       consecutiveSkipsRef.current = 0;
+      if (sleepAtEndOfTrackRef.current) {
+        sleepAtEndOfTrackRef.current = false;
+        setSleepTimerLabel(null);
+        setIsPlaying(false);
+        showVolumeToast('Sleep timer paused playback');
+        return;
+      }
       if (repeat) {
         audioEngine.seek(0);
         audioEngine.play();
@@ -1085,11 +1092,12 @@ export default function App() {
     const result = await downloadTrackFile(track);
     if (result.ok) {
       setDownloadedIds(loadDownloadedIds());
+      setDownloadedTracks(loadDownloadedTracks());
       setDownloadStates((prev) => ({ ...prev, [track.id]: 'done' }));
       setDownloads((prev) =>
         prev.map((d) => (d.id === dlId ? { ...d, status: 'completed', progress: 100 } : d)),
       );
-      showVolumeToast(`Downloaded "${track.title}"`);
+      showVolumeToast(`Saved MP3: "${track.title}"`);
     } else {
       setDownloadStates((prev) => ({ ...prev, [track.id]: 'error' }));
       setDownloads((prev) =>
@@ -1098,6 +1106,61 @@ export default function App() {
       showVolumeToast('Download unavailable for this track');
     }
   }, [downloadedIds, showVolumeToast]);
+
+  const handleSetSleepTimer = useCallback(
+    (mode: 'off' | 15 | 30 | 45 | 60 | 'track') => {
+      if (sleepTimerRef.current !== null) {
+        clearTimeout(sleepTimerRef.current);
+        sleepTimerRef.current = null;
+      }
+      sleepAtEndOfTrackRef.current = false;
+
+      if (mode === 'off') {
+        setSleepTimerLabel(null);
+        showVolumeToast('Sleep timer off');
+        return;
+      }
+      if (mode === 'track') {
+        sleepAtEndOfTrackRef.current = true;
+        setSleepTimerLabel('End of Track');
+        showVolumeToast('Will pause after this track');
+        return;
+      }
+      setSleepTimerLabel(`${mode} min`);
+      showVolumeToast(`Sleep timer set for ${mode} min`);
+      sleepTimerRef.current = window.setTimeout(() => {
+        audioEngine.pause();
+        setIsPlaying(false);
+        setSleepTimerLabel(null);
+        sleepTimerRef.current = null;
+        showVolumeToast('Sleep timer paused playback');
+      }, mode * 60 * 1000);
+    },
+    [showVolumeToast],
+  );
+
+  const handlePlayDownloadedTrack = useCallback(
+    async (item: SavedDownloadedTrack) => {
+      const offlineUrl = await getOfflinePlaybackUrl(item.track.id);
+      setPlayingFromLabel('Playing from Downloaded');
+      if (offlineUrl) {
+        playTrackNow({ ...item.track, streamUrl: offlineUrl, source: 'local' }, false);
+      } else {
+        playTrackNow(item.track, false);
+      }
+    },
+    [playTrackNow],
+  );
+
+  const handleDeleteDownloadedTrack = useCallback(
+    async (trackId: string) => {
+      const res = await removeDownloadedTrack(trackId);
+      setDownloadedIds(res.ids);
+      setDownloadedTracks(res.tracks);
+      showVolumeToast('Removed from Downloaded folder');
+    },
+    [showVolumeToast],
+  );
 
   const enqueueDownload = (track: Track, quality: AudioQuality) => {
     void handleDownloadTrack(track, quality);
@@ -1197,9 +1260,9 @@ export default function App() {
       <div className="mw-shell">
         <aside className="mw-sidebar" aria-label="Primary Navigation">
           <div className="brand-group">
-            <div className="brand-mark">OP</div>
+            <img src="/icon-192.png" alt="OP Player" className="brand-mark-img" />
             <div>
-              <div className="brand-title">opplayer</div>
+              <div className="brand-title">OP Player</div>
               <div className="brand-tagline">Your music. Your atmosphere.</div>
             </div>
           </div>
@@ -1255,10 +1318,8 @@ export default function App() {
         <div className={`mw-main-col ${isFullscreenPlayer || !currentTrack ? 'is-fullscreen' : ''}`}>
           <header className="mw-topbar">
             <div className="mobile-brand">
-              <div className="brand-mark" style={{ width: 32, height: 32, fontSize: '0.78rem' }}>
-                OP
-              </div>
-              <div className="brand-title">opplayer</div>
+              <img src="/icon-192.png" alt="OP Player" className="brand-mark-img" style={{ width: 32, height: 32 }} />
+              <div className="brand-title">OP Player</div>
             </div>
 
             <div className="header-actions">
@@ -1284,7 +1345,10 @@ export default function App() {
             </div>
           </header>
 
-          <main key={activeView} className={isFullscreenPlayer ? 'view-enter-fullscreen' : 'view-enter'}>
+          <main
+            key={activeView}
+            className={`${isFullscreenPlayer ? 'view-enter-fullscreen np-main-lock' : 'view-enter'}`}
+          >
             {activeView === 'discover' && (
               <DiscoverView
                 currentTrack={currentTrack}
@@ -1293,8 +1357,14 @@ export default function App() {
                 favorites={favorites}
                 downloadedIds={downloadedIds}
                 downloadStates={downloadStates}
-                onPlayTrack={(t, radio) => playTrackNow(t, radio)}
-                onPlayMix={(tracks) => playMixNow(tracks)}
+                onPlayTrack={(t, radio) => {
+                  setPlayingFromLabel('Playing from Home');
+                  playTrackNow(t, radio);
+                }}
+                onPlayMix={(tracks, title) => {
+                  setPlayingFromLabel(`Playing from ${title}`);
+                  playMixNow(tracks);
+                }}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
                 onGoSearch={() => setActiveView('search')}
@@ -1305,7 +1375,11 @@ export default function App() {
               <SearchView
                 favorites={favorites}
                 downloadedIds={downloadedIds}
-                onPlayTrack={(t, radio) => playTrackNow(t, radio)}
+                downloadStates={downloadStates}
+                onPlayTrack={(t, radio) => {
+                  setPlayingFromLabel('Playing from Search');
+                  playTrackNow(t, radio);
+                }}
                 onToggleFavorite={toggleFavorite}
                 onEnqueueDownload={enqueueDownload}
               />
@@ -1318,12 +1392,21 @@ export default function App() {
                 playlists={playlists}
                 localTracks={localTracks}
                 downloads={downloads}
-                onPlayTrack={playTrackNow}
+                downloadedTracks={downloadedTracks}
+                downloadedIds={downloadedIds}
+                onPlayTrack={(t, radio) => {
+                  setPlayingFromLabel('Playing from Library');
+                  playTrackNow(t, radio);
+                }}
+                onPlayDownloadedTrack={(item) => void handlePlayDownloadedTrack(item)}
+                onDeleteDownloadedTrack={(id) => void handleDeleteDownloadedTrack(id)}
                 onPlayQueue={(tracks, shouldShuffle) => {
                   const list = shouldShuffle ? shuffleList(tracks) : tracks;
+                  setPlayingFromLabel('Playing from Library');
                   playMixNow(list);
                 }}
                 onToggleFavorite={toggleFavorite}
+                onEnqueueDownload={enqueueDownload}
                 onCreatePlaylist={(name) => {
                   hapticDouble();
                   const nextPl: Playlist = {
@@ -1410,11 +1493,14 @@ export default function App() {
             {activeView === 'now-playing' && (
               <NowPlayingView
                 styleMode={appearance.playerStyle}
+                playingFromLabel={playingFromLabel}
                 track={currentTrack}
                 queue={queue}
                 queueIndex={queueIndex}
                 isPlaying={isPlaying}
                 currentTime={currentTime}
+                durationSec={audioEngine.getDuration() || currentTrack?.duration || 0}
+                volume={volume}
                 isFav={isFav}
                 shuffle={shuffle}
                 repeat={repeat}
@@ -1427,16 +1513,9 @@ export default function App() {
                 roomCode={roomCode}
                 participantCount={participants.length}
                 isDownloaded={currentTrack ? downloadedIds.includes(currentTrack.id) : false}
-                onToggleStyleQuick={() => {
-                  hapticLight();
-                  setAppearance((p) => ({
-                    ...p,
-                    playerStyle:
-                      p.playerStyle === 'immersive-full-bleed'
-                        ? 'classic-glow'
-                        : 'immersive-full-bleed',
-                  }));
-                }}
+                sleepTimerLabel={sleepTimerLabel}
+                onSetSleepTimer={handleSetSleepTimer}
+                onVolumeChange={(v) => setVolumeAndSync(v, false)}
                 onTogglePlay={togglePlay}
                 onPrev={handlePrev}
                 onNext={handleNext}
@@ -1468,18 +1547,25 @@ export default function App() {
                   hapticLight();
                   const rect = e.currentTarget.getBoundingClientRect();
                   setPlaylistPopoverPos((prev) =>
-                    prev ? null : { x: Math.min(window.innerWidth - 286, rect.left), y: Math.max(16, rect.top - 180) },
+                    prev ? null : { x: Math.min(window.innerWidth - 286, Math.max(12, rect.left)), y: Math.max(16, rect.top - 180) },
                   );
                 }}
                 onDownloadTrack={(t) => void handleDownloadTrack(t, '320kbps')}
                 downloadStatus={currentTrack ? downloadStates[currentTrack.id] : undefined}
-                onOpenAppearance={() => {
+                onOpenEqualizer={() => {
                   hapticLight();
-                  setSettingsTab('appearance');
+                  setSettingsTab('audio');
                   setSettingsOpen(true);
                 }}
+                onOpenDevices={() => {
+                  hapticLight();
+                  setSettingsTab('room');
+                  setSettingsOpen(true);
+                }}
+                onMinimize={() => setActiveView('discover')}
                 onGoHome={() => setActiveView('discover')}
                 onGoSearch={() => setActiveView('search')}
+                onNotify={showVolumeToast}
               />
             )}
           </main>

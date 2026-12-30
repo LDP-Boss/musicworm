@@ -34,6 +34,7 @@ import type {
   CrossfadeSettings,
   DownloadItem,
   EqualizerSettings,
+  NavAnimation,
   ParticlePreset,
   PlayerStyle,
   RoomChatMessage,
@@ -141,7 +142,6 @@ export function SettingsDrawer(props: Props) {
   const [draftEq, setDraftEq] = useState(props.equalizer);
   const [draftCrossfade, setDraftCrossfade] = useState(props.crossfade);
 
-  const [themeQuery, setThemeQuery] = useState('');
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
   const [authEmail, setAuthEmail] = useState('');
@@ -180,18 +180,7 @@ export function SettingsDrawer(props: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
 
-  const filteredThemes = useMemo(() => {
-    const q = themeQuery.trim().toLowerCase();
-    return [...THEMES]
-      .sort((a, b) => a.popularity - b.popularity)
-      .filter(
-        (t) =>
-          !q ||
-          t.name.toLowerCase().includes(q) ||
-          t.category.toLowerCase().includes(q) ||
-          t.tags.some((tag) => tag.includes(q)),
-      );
-  }, [themeQuery]);
+  const filteredThemes = useMemo(() => [...THEMES].sort((a, b) => a.popularity - b.popularity), []);
 
   if (!open) return null;
 
@@ -337,32 +326,27 @@ export function SettingsDrawer(props: Props) {
 
               <div className="panel-card">
                 <h3 className="panel-card-title">
-                  <span>30 Full-Page UI Themes</span>
-                  <span className="badge">{THEMES.length} themes</span>
+                  <span>UI Style</span>
+                  <span className="badge">3 Styles</span>
                 </h3>
-                <input
-                  className="field-input"
-                  placeholder="Search themes (Liquid Glass, Cyberpunk, Neobrutalism, Luxury...)"
-                  value={themeQuery}
-                  onChange={(e) => setThemeQuery(e.target.value)}
-                />
                 <div className="theme-list">
                   {filteredThemes.map((t) => (
                     <button
                       key={t.id}
                       type="button"
                       className={`theme-item ${draftAppearance.themeId === t.id ? 'active' : ''}`}
-                      onClick={() =>
+                      onClick={() => {
+                        hapticLight();
                         updateAppearanceLive((p) => ({
                           ...p,
                           themeId: t.id,
                           albumArtSync: false,
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span>#{t.popularity} {t.name}</span>
+                        <div style={{ fontWeight: 600, fontSize: '0.86rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{t.name}</span>
                           <span className="badge muted">{t.category}</span>
                         </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{t.description}</div>
@@ -375,6 +359,33 @@ export function SettingsDrawer(props: Props) {
                         </div>
                         {draftAppearance.themeId === t.id && <Check size={15} color="var(--bg-accent)" />}
                       </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="panel-card">
+                <h3 className="panel-card-title">
+                  <span>Navigation Animation</span>
+                  <span className="badge">{draftAppearance.navAnimation || 'spring'}</span>
+                </h3>
+                <div className="chip-grid">
+                  {([
+                    ['spring', 'Smooth Spring'],
+                    ['slide', 'Slide'],
+                    ['fade', 'Fade'],
+                    ['off', 'Off'],
+                  ] as Array<[NavAnimation, string]>).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`chip ${(draftAppearance.navAnimation || 'spring') === id ? 'active' : ''}`}
+                      onClick={() => {
+                        hapticLight();
+                        updateAppearanceLive((p) => ({ ...p, navAnimation: id }));
+                      }}
+                    >
+                      {label}
                     </button>
                   ))}
                 </div>
@@ -1289,7 +1300,7 @@ export function SettingsDrawer(props: Props) {
               </a>
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-              Synced lyrics via LRCLIB · Streams via YouTube &amp; JioSaavn · React + Vite + Hono
+              OP Player · Synced lyrics via LRCLIB · Powered by YouTube Music
             </div>
           </div>
         </div>

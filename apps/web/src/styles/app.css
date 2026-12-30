@@ -2429,3 +2429,814 @@ button {
     animation: slideInUp 0.24s cubic-bezier(0.2, 0.85, 0.3, 1);
   }
 }
+
+/* ==========================================================================
+   OP Player — Brand Logo Image
+   ========================================================================== */
+.brand-mark-img {
+  width: 38px;
+  height: 38px;
+  border-radius: calc(var(--radius-button) * 0.85);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* ==========================================================================
+   Navigation Animation Presets (Settings → Navigation Animation)
+   ========================================================================== */
+@keyframes navSlideIn {
+  from { opacity: 0; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes navFadeOnly {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+html[data-nav-anim='slide'] .view-enter {
+  animation: navSlideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-nav-anim='slide'] .view-enter-fullscreen {
+  animation: navSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-nav-anim='fade'] .view-enter,
+html[data-nav-anim='fade'] .view-enter-fullscreen {
+  animation: navFadeOnly 0.22s ease;
+}
+
+html[data-nav-anim='off'] .view-enter,
+html[data-nav-anim='off'] .view-enter-fullscreen,
+html[data-nav-anim='off'] .fp-overlay-panel,
+html[data-nav-anim='off'] .fp-carousel,
+html[data-nav-anim='off'] .fp-sheet {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* ==========================================================================
+   Card View Switcher (Grid / Stack / List)
+   ========================================================================== */
+.view-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  border: var(--border-width) var(--border-style) var(--border-color);
+  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+}
+
+.view-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.view-mode-btn:hover {
+  color: var(--text-primary);
+}
+.view-mode-btn.active {
+  background: var(--bg-accent);
+  color: var(--accent-contrast);
+}
+
+/* Overlapping / Swipeable Card Stack Deck */
+.card-stack-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 12px 0 6px;
+}
+
+.card-stack-stage {
+  position: relative;
+  width: min(100%, 340px);
+  height: 360px;
+  margin-right: 36px;
+}
+
+.stack-card {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  border: var(--border-width) var(--border-style) var(--border-color);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transform-origin: center bottom;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+  will-change: transform, opacity;
+}
+.stack-card.active {
+  border-color: var(--bg-accent);
+}
+.stack-card-art {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.stack-card-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.04) 35%, rgba(0, 0, 0, 0.86) 100%);
+}
+.stack-card-body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 16px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  color: #ffffff;
+}
+.stack-card-body strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  line-height: 1.2;
+}
+.stack-card-body span {
+  display: block;
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.78);
+  margin-top: 2px;
+}
+.stack-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.card-stack-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* ==========================================================================
+   Minimal Single-Screen Fullscreen Player (100dvh, Zero Vertical Scrolling)
+   ========================================================================== */
+.np-main-lock {
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.fp-single-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #070a12;
+  color: #ffffff;
+}
+
+.fp-ambient-backdrop {
+  position: absolute;
+  inset: -28px;
+  background-size: cover;
+  background-position: center;
+  background-blend-mode: soft-light, screen, normal;
+  filter: blur(42px) saturate(1.45);
+  transition: background-image 0.9s ease, transform 0.35s ease-out;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.fp-bg-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(6, 9, 18, 0.42) 0%, rgba(6, 9, 18, 0.62) 55%, rgba(6, 9, 18, 0.88) 100%);
+  pointer-events: none;
+}
+
+.fp-inner {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  width: min(100%, 480px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: max(10px, env(safe-area-inset-top, 10px)) 24px max(18px, env(safe-area-inset-bottom, 18px));
+  gap: 10px;
+}
+
+@media (min-width: 1024px) {
+  .fp-single-screen {
+    left: 238px;
+  }
+  .fp-inner {
+    width: min(100%, 540px);
+    padding: 20px 32px 26px;
+  }
+}
+
+.fp-empty {
+  position: relative;
+  z-index: 2;
+  margin: auto;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+}
+.fp-empty h2 {
+  margin: 0;
+  font-family: var(--font-display);
+}
+.fp-empty p {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.9rem;
+}
+
+.fp-top-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.fp-grabber-btn {
+  background: none;
+  border: none;
+  padding: 4px 28px;
+  display: grid;
+  place-items: center;
+}
+.fp-grabber-pill {
+  display: block;
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.fp-playing-from {
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+/* Center Stage Slot: holds Artwork Carousel OR Lyrics/Queue overlay without scrolling */
+.fp-stage-slot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.fp-carousel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: panelReveal 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fp-main-art-wrap {
+  position: relative;
+  z-index: 3;
+  height: min(100%, 340px);
+  max-width: 100%;
+  aspect-ratio: 1;
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.56);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.fp-main-art {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fp-peek-card {
+  position: absolute;
+  top: 50%;
+  width: 68%;
+  aspect-ratio: 1;
+  border: none;
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  opacity: 0.34;
+  transform: translateY(-50%) scale(0.84);
+  background: transparent;
+  z-index: 1;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.fp-peek-card:hover {
+  opacity: 0.56;
+}
+.fp-peek-card.left {
+  left: -62%;
+}
+.fp-peek-card.right {
+  right: -62%;
+}
+.fp-peek-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Single-View Overlay Panels inside the Artwork Slot */
+.fp-overlay-panel {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  overflow: hidden;
+  animation: panelReveal 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fp-overlay-panel .lyrics-panel {
+  height: 100%;
+  max-height: 100%;
+  background: rgba(10, 14, 24, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.fp-queue-overlay {
+  background: rgba(10, 14, 24, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.fp-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.fp-mini-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.fp-mini-chip.active {
+  background: #ffffff;
+  color: #090d16;
+  border-color: #ffffff;
+}
+
+.fp-queue-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.fp-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.fp-queue-row.current {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+.fp-queue-row img {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.fp-queue-meta {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.fp-queue-meta strong {
+  display: block;
+  font-size: 0.82rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-queue-meta span {
+  display: block;
+  font-size: 0.7rem;
+  color: rgba(255, 255, 255, 0.65);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-q-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.fp-q-icon:disabled {
+  opacity: 0.3;
+}
+
+/* Bottom Controls Cluster */
+.fp-controls-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+.fp-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.fp-title-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.fp-song-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.22rem, 3.8vw, 1.52rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-song-artist {
+  margin: 3px 0 0;
+  font-size: 0.96rem;
+  color: rgba(255, 255, 255, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.fp-circle-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: background 0.15s ease, transform 0.14s ease;
+}
+.fp-circle-btn:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+.fp-circle-btn.fav-active {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* White Pill Progress Bar + Timestamps */
+.fp-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fp-pill-track-hit {
+  padding: 6px 0;
+  cursor: pointer;
+  touch-action: none;
+}
+.fp-pill-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  overflow: hidden;
+  transition: height 0.15s ease;
+}
+.fp-pill-track-hit:hover .fp-pill-track {
+  height: 9px;
+}
+.fp-pill-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #ffffff;
+}
+.fp-time-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+/* Centered Transport Row (Prev / Play-Pause / Next ONLY) */
+.fp-transport-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(30px, 9vw, 48px);
+  padding: 2px 0;
+}
+
+.fp-transport-btn {
+  background: none;
+  border: none;
+  color: #ffffff;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.fp-transport-btn:active {
+  transform: scale(0.9);
+  opacity: 0.78;
+}
+.fp-transport-btn.play {
+  width: 68px;
+  height: 68px;
+}
+
+/* Clean Horizontal Volume Slider */
+.fp-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.fp-vol-icon-btn {
+  background: none;
+  border: none;
+  color: rgba(255, 255, 255, 0.66);
+  padding: 2px;
+  display: grid;
+  place-items: center;
+}
+.fp-vol-slider-wrap {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  display: flex;
+  align-items: center;
+}
+.fp-vol-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  pointer-events: none;
+}
+.fp-vol-input {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 22px;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Bottom 3 Icons Row (Lyrics, Audio Output/Room, Queue) */
+.fp-bottom-3-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding-top: 2px;
+}
+.fp-bottom-icon {
+  position: relative;
+  width: 44px;
+  height: 38px;
+  border-radius: 12px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  display: grid;
+  place-items: center;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.fp-bottom-icon.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.fp-dot-indicator {
+  position: absolute;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+/* ••• Three Dots Frosted Bottom Sheet / Popover */
+.fp-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(3, 6, 14, 0.56);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  animation: fadeIn 0.18s ease;
+}
+.fp-sheet {
+  width: min(100%, 460px);
+  max-height: 82dvh;
+  overflow-y: auto;
+  border-radius: 28px 28px 0 0;
+  padding: 10px 18px max(22px, env(safe-area-inset-bottom, 22px));
+  background: rgba(18, 22, 34, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: none;
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: slideInUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (min-width: 720px) {
+  .fp-sheet-backdrop {
+    align-items: center;
+  }
+  .fp-sheet {
+    border-radius: 26px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  }
+}
+.fp-sheet-grabber {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.3);
+  margin: 0 auto;
+}
+.fp-sheet-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.fp-sheet-track img {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+.fp-sheet-track strong {
+  display: block;
+  font-size: 0.94rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fp-sheet-track span {
+  display: block;
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.66);
+}
+.fp-sheet-toggles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.fp-sheet-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 6px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.fp-sheet-tile.active {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.48);
+}
+.fp-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-sheet-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+.fp-sheet-item:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.fp-sheet-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.84rem;
+}
+.fp-sheet-info > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.fp-sheet-info span {
+  color: rgba(255, 255, 255, 0.62);
+}
+.fp-sheet-subhead {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.7);
+  margin-bottom: 8px;
+}

@@ -1,23 +1,24 @@
 /* ==========================================================================
-   opplayer — 30 Full-Page UI Themes Engine
-   Every theme explicitly defines surface, border, radius, shadow, typography,
-   and button tokens on document.documentElement via data-theme="..." +
-   data-mode="dark|light". Zero stale variable bleed across switches.
+   OP Player — Focused 3-Style UI Engine
+   1. Liquid Glass  (iPhone-style translucent blur, specular edges, GPU accelerated)
+   2. Claymorphism  (soft 3D inflated pills, gentle inner/outer depth shadows)
+   3. Default       (clean, minimal, ultra-fast flat UI for low-end devices)
+   Supports Dark & Light modes cleanly via data-theme + data-mode.
    ========================================================================== */
 
 :root,
 html[data-theme] {
-  --bg-base: #060b16;
+  --bg-base: #070a12;
   --bg-surface: rgba(255, 255, 255, 0.08);
-  --bg-surface-strong: rgba(12, 18, 34, 0.88);
+  --bg-surface-strong: rgba(12, 16, 26, 0.9);
   --bg-surface-hover: rgba(255, 255, 255, 0.14);
-  --bg-accent: #22d3ee;
-  --bg-accent-2: #818cf8;
-  --accent-contrast: #061018;
+  --bg-accent: #7dd3fc;
+  --bg-accent-2: #a5b4fc;
+  --accent-contrast: #071019;
 
   --text-primary: #f8fafc;
   --text-secondary: rgba(241, 245, 249, 0.8);
-  --text-muted: rgba(203, 213, 225, 0.58);
+  --text-muted: rgba(203, 213, 225, 0.56);
 
   --border-color: rgba(255, 255, 255, 0.18);
   --border-width: 1px;
@@ -27,14 +28,15 @@ html[data-theme] {
   --radius-card: 24px;
   --radius-button: 14px;
   --radius-pill: 999px;
-  --radius-drawer: 26px;
+  --radius-drawer: 28px;
 
-  --shadow: 0 20px 54px rgba(0, 0, 0, 0.42);
+  --shadow: 0 20px 54px rgba(0, 0, 0, 0.44);
   --shadow-card: 0 22px 58px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  --shadow-button: 0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-  --shadow-glow: 0 0 72px color-mix(in srgb, var(--bg-accent) 44%, transparent);
+  --shadow-button: 0 8px 22px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --shadow-glow: 0 0 72px color-mix(in srgb, var(--bg-accent) 42%, transparent);
 
-  --backdrop-blur: 24px;
+  --backdrop-blur: 28px;
+  --backdrop-saturate: 190%;
   --font-display: 'Space Grotesk', 'Inter', system-ui, sans-serif;
   --font-body: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -45,701 +47,175 @@ html[data-theme] {
   --player-bg: color-mix(in srgb, var(--bg-surface-strong) 88%, transparent);
 }
 
-/* 1. Liquid Glass */
+/* 1. Liquid Glass — purest iPhone-style translucent blur & specular rims */
 html[data-theme='liquid-glass'] {
-  --bg-base: #060a16;
-  --bg-surface: rgba(255, 255, 255, 0.085);
-  --bg-surface-strong: rgba(10, 17, 36, 0.84);
-  --bg-surface-hover: rgba(103, 232, 249, 0.14);
-  --bg-accent: #67e8f9;
-  --bg-accent-2: #818cf8;
+  --bg-base: #060912;
+  --bg-surface: rgba(255, 255, 255, 0.09);
+  --bg-surface-strong: rgba(11, 16, 28, 0.8);
+  --bg-surface-hover: rgba(255, 255, 255, 0.15);
+  --bg-accent: #7dd3fc;
+  --bg-accent-2: #c4b5fd;
   --accent-contrast: #06131c;
-  --text-primary: #f8fafc;
-  --text-secondary: rgba(226, 232, 240, 0.82);
-  --text-muted: rgba(148, 163, 184, 0.72);
+  --text-primary: #ffffff;
+  --text-secondary: rgba(241, 245, 249, 0.82);
+  --text-muted: rgba(186, 200, 218, 0.68);
   --border-color: rgba(255, 255, 255, 0.22);
   --border-width: 1px;
-  --border-style: solid;
   --radius: 26px;
   --radius-card: 28px;
   --radius-button: 16px;
   --radius-pill: 999px;
-  --radius-drawer: 28px;
-  --shadow: 0 28px 70px rgba(0, 0, 0, 0.48);
-  --shadow-card: 0 28px 70px rgba(0, 0, 0, 0.48), inset 0 1.5px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
-  --backdrop-blur: 28px;
+  --radius-drawer: 30px;
+  --shadow: 0 28px 72px rgba(0, 0, 0, 0.5);
+  --shadow-card:
+    0 24px 64px rgba(0, 0, 0, 0.45),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-button:
+    0 10px 24px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --backdrop-blur: 32px;
+  --backdrop-saturate: 200%;
 }
 
-/* 2. Glassmorphism */
-html[data-theme='glassmorphism'] {
-  --bg-base: #0f152b;
-  --bg-surface: rgba(255, 255, 255, 0.11);
-  --bg-surface-strong: rgba(22, 28, 56, 0.84);
-  --bg-surface-hover: rgba(167, 139, 250, 0.18);
-  --bg-accent: #a78bfa;
-  --bg-accent-2: #38bdf8;
-  --accent-contrast: #0d0a1f;
-  --text-primary: #f8fafc;
-  --text-secondary: rgba(238, 242, 255, 0.8);
-  --text-muted: rgba(165, 180, 252, 0.68);
-  --border-color: rgba(255, 255, 255, 0.26);
-  --radius: 22px;
-  --radius-card: 24px;
-  --radius-button: 14px;
-  --backdrop-blur: 20px;
-}
-
-/* 3. Aurora UI */
-html[data-theme='aurora-ui'] {
-  --bg-base: #040c18;
-  --bg-surface: rgba(20, 42, 66, 0.56);
-  --bg-surface-strong: rgba(7, 18, 34, 0.88);
-  --bg-surface-hover: rgba(45, 212, 191, 0.16);
-  --bg-accent: #2dd4bf;
-  --bg-accent-2: #c084fc;
-  --accent-contrast: #041a18;
-  --text-primary: #f0fdfa;
-  --text-secondary: rgba(204, 251, 241, 0.8);
-  --text-muted: rgba(153, 246, 228, 0.6);
-  --border-color: rgba(45, 212, 191, 0.28);
-  --radius: 26px;
-  --radius-card: 28px;
-  --shadow-glow: 0 0 96px rgba(45, 212, 191, 0.44);
-  --backdrop-blur: 26px;
-}
-
-/* 4. Minimalist Luxury UI */
-html[data-theme='minimalist-luxury'] {
-  --bg-base: #0d0c0a;
-  --bg-surface: rgba(28, 24, 20, 0.78);
-  --bg-surface-strong: rgba(16, 14, 12, 0.94);
-  --bg-surface-hover: rgba(212, 175, 122, 0.14);
-  --bg-accent: #d4af7a;
-  --bg-accent-2: #b89158;
-  --accent-contrast: #120e09;
-  --text-primary: #f5f0e8;
-  --text-secondary: rgba(245, 240, 232, 0.76);
-  --text-muted: rgba(212, 175, 122, 0.58);
-  --border-color: rgba(212, 175, 122, 0.3);
-  --radius: 10px;
-  --radius-card: 10px;
-  --radius-button: 6px;
-  --radius-pill: 8px;
-  --radius-drawer: 10px;
-  --font-display: 'Instrument Serif', Georgia, serif;
-  --button-letter-spacing: 0.08em;
-  --button-transform: uppercase;
-  --backdrop-blur: 14px;
-}
-
-/* 5. Cyberpunk UI */
-html[data-theme='cyberpunk-ui'] {
-  --bg-base: #070312;
-  --bg-surface: rgba(20, 8, 42, 0.84);
-  --bg-surface-strong: rgba(11, 4, 24, 0.96);
-  --bg-surface-hover: rgba(0, 245, 255, 0.14);
-  --bg-accent: #00f5ff;
-  --bg-accent-2: #ff2a85;
-  --accent-contrast: #05020c;
-  --text-primary: #f0f9ff;
-  --text-secondary: rgba(207, 250, 254, 0.84);
-  --text-muted: rgba(0, 245, 255, 0.62);
-  --border-color: #00f5ff;
-  --border-width: 1.5px;
-  --radius: 4px;
-  --radius-card: 4px;
-  --radius-button: 2px;
-  --radius-pill: 4px;
-  --radius-drawer: 4px;
-  --font-display: 'Space Grotesk', sans-serif;
-  --font-body: 'JetBrains Mono', monospace;
-  --shadow: 0 0 28px rgba(0, 245, 255, 0.2), 4px 4px 0 rgba(255, 42, 133, 0.72);
-  --shadow-card: 0 0 28px rgba(0, 245, 255, 0.18), 4px 4px 0 rgba(255, 42, 133, 0.72);
-  --shadow-button: 0 0 18px rgba(0, 245, 255, 0.32);
-  --button-transform: uppercase;
-  --button-letter-spacing: 0.08em;
-  --backdrop-blur: 10px;
-}
-
-/* 6. Neobrutalism */
-html[data-theme='neobrutalism'] {
-  --bg-base: #16161d;
-  --bg-surface: #23232f;
-  --bg-surface-strong: #1c1c26;
-  --bg-surface-hover: #323244;
-  --bg-accent: #ffd166;
-  --bg-accent-2: #ff5e3a;
-  --accent-contrast: #111111;
-  --text-primary: #fffdf7;
-  --text-secondary: #e4e4e7;
-  --text-muted: #a1a1aa;
-  --border-color: #ffd166;
-  --border-width: 3px;
-  --radius: 12px;
-  --radius-card: 12px;
-  --radius-button: 10px;
-  --radius-pill: 10px;
-  --radius-drawer: 12px;
-  --shadow: 6px 6px 0 #ffd166;
-  --shadow-card: 6px 6px 0 #ffd166;
-  --shadow-button: 3px 3px 0 #ffd166;
-  --backdrop-blur: 0px;
-  --font-display: 'Space Grotesk', sans-serif;
-  --button-transform: uppercase;
-  --button-letter-spacing: 0.04em;
-}
-
-/* 7. Neumorphism */
-html[data-theme='neumorphism'] {
-  --bg-base: #1f242d;
-  --bg-surface: #252b36;
-  --bg-surface-strong: #222732;
-  --bg-surface-hover: #2d3442;
-  --bg-accent: #60a5fa;
-  --bg-accent-2: #38bdf8;
-  --accent-contrast: #081526;
-  --text-primary: #e2e8f0;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --border-color: rgba(255, 255, 255, 0.06);
-  --radius: 26px;
-  --radius-card: 28px;
-  --radius-button: 18px;
-  --shadow: 10px 10px 22px #14171e, -8px -8px 20px #2f3745;
-  --shadow-card: 12px 12px 26px #14171e, -10px -10px 24px #2f3745;
-  --shadow-button: 6px 6px 14px #14171e, -5px -5px 12px #2f3745;
-  --backdrop-blur: 0px;
-}
-
-/* 8. Claymorphism */
+/* 2. Claymorphism — soft inflated 3D pills & gentle inner/outer depth */
 html[data-theme='claymorphism'] {
-  --bg-base: #1b1734;
-  --bg-surface: rgba(50, 42, 98, 0.9);
-  --bg-surface-strong: #2b2458;
-  --bg-surface-hover: rgba(244, 114, 182, 0.18);
+  --bg-base: #1a1632;
+  --bg-surface: rgba(48, 40, 92, 0.92);
+  --bg-surface-strong: #27204d;
+  --bg-surface-hover: rgba(244, 114, 182, 0.2);
   --bg-accent: #f472b6;
   --bg-accent-2: #818cf8;
-  --accent-contrast: #1b0b20;
+  --accent-contrast: #190920;
   --text-primary: #fdf2f8;
-  --text-secondary: rgba(252, 231, 243, 0.8);
-  --text-muted: rgba(216, 180, 254, 0.68);
-  --border-color: rgba(255, 255, 255, 0.2);
-  --border-width: 2px;
+  --text-secondary: rgba(252, 231, 243, 0.84);
+  --text-muted: rgba(216, 180, 254, 0.72);
+  --border-color: rgba(255, 255, 255, 0.18);
+  --border-width: 1.5px;
   --radius: 30px;
   --radius-card: 32px;
   --radius-button: 22px;
-  --radius-drawer: 32px;
-  --shadow-card: 0 22px 44px rgba(10, 6, 30, 0.55), inset 0 6px 14px rgba(255, 255, 255, 0.18), inset 0 -8px 16px rgba(0, 0, 0, 0.28);
-  --shadow-button: 0 10px 20px rgba(10, 6, 30, 0.4), inset 0 3px 6px rgba(255, 255, 255, 0.26);
-  --backdrop-blur: 14px;
+  --radius-pill: 999px;
+  --radius-drawer: 34px;
+  --shadow: 0 22px 44px rgba(10, 6, 30, 0.56);
+  --shadow-card:
+    12px 14px 32px rgba(8, 5, 26, 0.62),
+    -4px -4px 18px rgba(118, 98, 200, 0.16),
+    inset 0 6px 14px rgba(255, 255, 255, 0.2),
+    inset 0 -8px 16px rgba(0, 0, 0, 0.3);
+  --shadow-button:
+    6px 8px 18px rgba(8, 5, 26, 0.48),
+    inset 0 3px 6px rgba(255, 255, 255, 0.26),
+    inset 0 -4px 8px rgba(0, 0, 0, 0.24);
+  --backdrop-blur: 10px;
+  --backdrop-saturate: 130%;
 }
 
-/* 9. Spatial Glass */
-html[data-theme='spatial-glass'] {
-  --bg-base: #0b0f18;
-  --bg-surface: rgba(255, 255, 255, 0.12);
-  --bg-surface-strong: rgba(20, 26, 38, 0.82);
-  --bg-surface-hover: rgba(255, 255, 255, 0.2);
-  --bg-accent: #e2e8f0;
-  --bg-accent-2: #94a3b8;
-  --accent-contrast: #0b0f18;
-  --text-primary: #ffffff;
-  --text-secondary: rgba(241, 245, 249, 0.84);
-  --text-muted: rgba(203, 213, 225, 0.66);
-  --border-color: rgba(255, 255, 255, 0.3);
-  --radius: 32px;
-  --radius-card: 34px;
-  --radius-button: 999px;
-  --backdrop-blur: 36px;
-}
-
-/* 10. Midnight Velvet */
-html[data-theme='midnight-velvet'] {
-  --bg-base: #100816;
-  --bg-surface: rgba(38, 20, 56, 0.78);
-  --bg-surface-strong: rgba(22, 11, 34, 0.92);
-  --bg-surface-hover: rgba(244, 164, 192, 0.16);
-  --bg-accent: #f4a4c0;
-  --bg-accent-2: #9333ea;
-  --accent-contrast: #190814;
-  --text-primary: #fdf2f8;
-  --text-secondary: rgba(245, 208, 254, 0.78);
-  --text-muted: rgba(216, 180, 254, 0.58);
-  --border-color: rgba(244, 164, 192, 0.24);
-  --radius: 24px;
-  --radius-card: 26px;
-}
-
-/* 11. Solarized Studio */
-html[data-theme='solarized-studio'] {
-  --bg-base: #002b36;
-  --bg-surface: rgba(7, 54, 66, 0.88);
-  --bg-surface-strong: #073642;
-  --bg-surface-hover: rgba(42, 161, 152, 0.2);
-  --bg-accent: #2aa198;
-  --bg-accent-2: #b58900;
-  --accent-contrast: #002028;
-  --text-primary: #fdf6e3;
-  --text-secondary: #eee8d5;
-  --text-muted: #93a1a1;
-  --border-color: rgba(147, 161, 161, 0.28);
-  --radius: 16px;
-  --radius-card: 16px;
-  --radius-button: 10px;
-}
-
-/* 12. Tokyo Neon */
-html[data-theme='tokyo-neon'] {
-  --bg-base: #090616;
-  --bg-surface: rgba(24, 14, 48, 0.78);
-  --bg-surface-strong: rgba(13, 8, 30, 0.92);
-  --bg-surface-hover: rgba(255, 107, 157, 0.18);
-  --bg-accent: #ff6b9d;
-  --bg-accent-2: #4fd1c5;
-  --accent-contrast: #1b0512;
-  --text-primary: #fff1f2;
-  --text-secondary: rgba(254, 205, 211, 0.82);
-  --text-muted: rgba(196, 181, 253, 0.62);
-  --border-color: rgba(255, 107, 157, 0.36);
-  --radius: 16px;
-  --radius-card: 18px;
-  --shadow-glow: 0 0 88px rgba(255, 107, 157, 0.42);
-}
-
-/* 13. Frosted Arctic */
-html[data-theme='frosted-arctic'] {
-  --bg-base: #091724;
-  --bg-surface: rgba(186, 230, 253, 0.13);
-  --bg-surface-strong: rgba(12, 31, 48, 0.86);
-  --bg-surface-hover: rgba(125, 211, 252, 0.18);
-  --bg-accent: #7dd3fc;
-  --bg-accent-2: #e0f2fe;
-  --accent-contrast: #061826;
-  --text-primary: #f0f9ff;
-  --text-secondary: rgba(224, 242, 254, 0.82);
-  --text-muted: rgba(125, 211, 252, 0.62);
-  --border-color: rgba(186, 230, 253, 0.3);
-  --radius: 26px;
-  --radius-card: 28px;
-  --backdrop-blur: 28px;
-}
-
-/* 14. Warm Analog */
-html[data-theme='warm-analog'] {
-  --bg-base: #17110d;
-  --bg-surface: rgba(46, 33, 24, 0.84);
-  --bg-surface-strong: rgba(26, 18, 13, 0.94);
-  --bg-surface-hover: rgba(245, 158, 11, 0.16);
-  --bg-accent: #f59e0b;
-  --bg-accent-2: #fb923c;
-  --accent-contrast: #1a1004;
-  --text-primary: #fef3c7;
-  --text-secondary: rgba(253, 230, 138, 0.78);
-  --text-muted: rgba(217, 119, 6, 0.68);
-  --border-color: rgba(245, 158, 11, 0.28);
-  --radius: 16px;
-  --radius-card: 18px;
-  --font-display: 'Instrument Serif', Georgia, serif;
-}
-
-/* 15. Obsidian Gold */
-html[data-theme='obsidian-gold'] {
-  --bg-base: #050505;
-  --bg-surface: rgba(20, 20, 20, 0.9);
-  --bg-surface-strong: #0d0d0d;
-  --bg-surface-hover: rgba(234, 179, 8, 0.14);
-  --bg-accent: #eab308;
-  --bg-accent-2: #fde047;
-  --accent-contrast: #120d00;
-  --text-primary: #fefce8;
-  --text-secondary: rgba(254, 240, 138, 0.78);
-  --text-muted: rgba(161, 98, 7, 0.82);
-  --border-color: rgba(234, 179, 8, 0.34);
-  --radius: 12px;
-  --radius-card: 14px;
-  --radius-button: 10px;
-}
-
-/* 16. Vaporwave Sunset */
-html[data-theme='vaporwave-sunset'] {
-  --bg-base: #16092b;
-  --bg-surface: rgba(48, 18, 84, 0.74);
-  --bg-surface-strong: rgba(28, 10, 54, 0.92);
-  --bg-surface-hover: rgba(255, 113, 206, 0.2);
-  --bg-accent: #ff71ce;
-  --bg-accent-2: #01cdfe;
-  --accent-contrast: #1b0524;
-  --text-primary: #fdf4ff;
-  --text-secondary: rgba(245, 208, 254, 0.84);
-  --text-muted: rgba(1, 205, 254, 0.68);
-  --border-color: rgba(255, 113, 206, 0.42);
-  --radius: 14px;
-  --radius-card: 16px;
-}
-
-/* 17. Swiss Editorial */
-html[data-theme='swiss-editorial'] {
-  --bg-base: #101010;
-  --bg-surface: #1b1b1b;
-  --bg-surface-strong: #141414;
-  --bg-surface-hover: #292929;
-  --bg-accent: #ef4444;
-  --bg-accent-2: #ffffff;
-  --accent-contrast: #ffffff;
-  --text-primary: #ffffff;
+/* 3. Default — clean, minimal, ultra-fast flat UI for low-end devices */
+html[data-theme='default'] {
+  --bg-base: #0a0a0c;
+  --bg-surface: #15151a;
+  --bg-surface-strong: #111115;
+  --bg-surface-hover: #22222a;
+  --bg-accent: #f4f4f5;
+  --bg-accent-2: #a1a1aa;
+  --accent-contrast: #09090b;
+  --text-primary: #fafafa;
   --text-secondary: #d4d4d8;
-  --text-muted: #a1a1aa;
-  --border-color: rgba(255, 255, 255, 0.24);
-  --radius: 2px;
-  --radius-card: 2px;
-  --radius-button: 2px;
-  --radius-pill: 2px;
-  --radius-drawer: 2px;
+  --text-muted: #9a9aa4;
+  --border-color: rgba(255, 255, 255, 0.12);
+  --border-width: 1px;
+  --radius: 16px;
+  --radius-card: 18px;
+  --radius-button: 12px;
+  --radius-pill: 999px;
+  --radius-drawer: 22px;
   --shadow: none;
   --shadow-card: none;
   --shadow-button: none;
+  --shadow-glow: none;
   --backdrop-blur: 0px;
-  --font-display: 'Inter', sans-serif;
-}
-
-/* 18. Retro Synthwave */
-html[data-theme='retro-synthwave'] {
-  --bg-base: #0d0221;
-  --bg-surface: rgba(31, 10, 68, 0.78);
-  --bg-surface-strong: rgba(16, 4, 38, 0.94);
-  --bg-surface-hover: rgba(247, 37, 133, 0.18);
-  --bg-accent: #f72585;
-  --bg-accent-2: #4cc9f0;
-  --accent-contrast: #190212;
-  --text-primary: #fdf2f8;
-  --text-secondary: rgba(219, 234, 254, 0.84);
-  --text-muted: rgba(76, 201, 240, 0.68);
-  --border-color: rgba(76, 201, 240, 0.44);
-  --radius: 8px;
-  --radius-card: 8px;
-  --radius-button: 6px;
-  --radius-pill: 6px;
-  --button-transform: uppercase;
-  --button-letter-spacing: 0.06em;
-}
-
-/* 19. Botanical Zen */
-html[data-theme='botanical-zen'] {
-  --bg-base: #0b1510;
-  --bg-surface: rgba(22, 46, 34, 0.78);
-  --bg-surface-strong: rgba(11, 26, 18, 0.92);
-  --bg-surface-hover: rgba(110, 231, 183, 0.16);
-  --bg-accent: #6ee7b7;
-  --bg-accent-2: #34d399;
-  --accent-contrast: #042116;
-  --text-primary: #ecfdf5;
-  --text-secondary: rgba(209, 250, 229, 0.8);
-  --text-muted: rgba(110, 231, 183, 0.6);
-  --border-color: rgba(110, 231, 183, 0.24);
-  --radius: 26px;
-  --radius-card: 28px;
-  --font-display: 'Instrument Serif', Georgia, serif;
-}
-
-/* 20. Paper Ink */
-html[data-theme='paper-ink'] {
-  --bg-base: #1f1c18;
-  --bg-surface: rgba(48, 42, 36, 0.9);
-  --bg-surface-strong: #26221c;
-  --bg-surface-hover: rgba(231, 215, 191, 0.14);
-  --bg-accent: #e7d7bf;
-  --bg-accent-2: #c05621;
-  --accent-contrast: #1f1c18;
-  --text-primary: #f6efe4;
-  --text-secondary: #dfd1bd;
-  --text-muted: #b09f88;
-  --border-color: rgba(231, 215, 191, 0.25);
-  --radius: 6px;
-  --radius-card: 6px;
-  --radius-button: 4px;
-  --radius-pill: 6px;
-  --font-display: 'Instrument Serif', Georgia, serif;
-  --backdrop-blur: 6px;
-}
-
-/* 21. Y2K Chrome */
-html[data-theme='y2k-chrome'] {
-  --bg-base: #12151f;
-  --bg-surface: rgba(148, 163, 184, 0.16);
-  --bg-surface-strong: rgba(22, 26, 38, 0.9);
-  --bg-surface-hover: rgba(147, 197, 253, 0.2);
-  --bg-accent: #93c5fd;
-  --bg-accent-2: #e2e8f0;
-  --accent-contrast: #0b1220;
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --border-color: rgba(226, 232, 240, 0.45);
-  --radius: 20px;
-  --radius-card: 22px;
-  --radius-button: 999px;
-}
-
-/* 22. Bauhaus Grid */
-html[data-theme='bauhaus-grid'] {
-  --bg-base: #141414;
-  --bg-surface: #222222;
-  --bg-surface-strong: #1a1a1a;
-  --bg-surface-hover: #303030;
-  --bg-accent: #facc15;
-  --bg-accent-2: #3b82f6;
-  --accent-contrast: #111111;
-  --text-primary: #fafafa;
-  --text-secondary: #e4e4e7;
-  --text-muted: #a1a1aa;
-  --border-color: #f4f4f5;
-  --border-width: 2px;
-  --radius: 0px;
-  --radius-card: 0px;
-  --radius-button: 0px;
-  --radius-pill: 0px;
-  --radius-drawer: 0px;
-  --backdrop-blur: 0px;
-  --shadow: 5px 5px 0 #ef4444;
-  --shadow-card: 6px 6px 0 #ef4444;
-  --shadow-button: 3px 3px 0 #3b82f6;
-}
-
-/* 23. Emerald Noir */
-html[data-theme='emerald-noir'] {
-  --bg-base: #04120e;
-  --bg-surface: rgba(8, 40, 31, 0.82);
-  --bg-surface-strong: rgba(4, 24, 18, 0.94);
-  --bg-surface-hover: rgba(16, 185, 129, 0.16);
-  --bg-accent: #10b981;
-  --bg-accent-2: #34d399;
-  --accent-contrast: #021d14;
-  --text-primary: #ecfdf5;
-  --text-secondary: rgba(167, 243, 208, 0.8);
-  --text-muted: rgba(52, 211, 153, 0.58);
-  --border-color: rgba(16, 185, 129, 0.3);
-  --radius: 20px;
-  --radius-card: 22px;
-}
-
-/* 24. Cotton Candy */
-html[data-theme='cotton-candy'] {
-  --bg-base: #1e1629;
-  --bg-surface: rgba(249, 168, 212, 0.14);
-  --bg-surface-strong: rgba(34, 24, 48, 0.9);
-  --bg-surface-hover: rgba(186, 230, 253, 0.18);
-  --bg-accent: #f9a8d4;
-  --bg-accent-2: #bae6fd;
-  --accent-contrast: #240f24;
-  --text-primary: #fdf2f8;
-  --text-secondary: rgba(252, 231, 243, 0.84);
-  --text-muted: rgba(186, 230, 253, 0.68);
-  --border-color: rgba(249, 168, 212, 0.36);
-  --radius: 30px;
-  --radius-card: 32px;
-  --radius-button: 999px;
-}
-
-/* 25. Terminal CRT */
-html[data-theme='terminal-crt'] {
-  --bg-base: #030d06;
-  --bg-surface: rgba(6, 30, 14, 0.92);
-  --bg-surface-strong: #04170a;
-  --bg-surface-hover: rgba(34, 197, 94, 0.16);
-  --bg-accent: #22c55e;
-  --bg-accent-2: #86efac;
-  --accent-contrast: #021206;
-  --text-primary: #dcfce7;
-  --text-secondary: #86efac;
-  --text-muted: rgba(134, 239, 172, 0.62);
-  --border-color: rgba(34, 197, 94, 0.6);
-  --radius: 4px;
-  --radius-card: 4px;
-  --radius-button: 2px;
-  --radius-pill: 4px;
-  --radius-drawer: 4px;
-  --font-display: 'JetBrains Mono', monospace;
-  --font-body: 'JetBrains Mono', monospace;
-  --backdrop-blur: 0px;
-  --shadow: 0 0 22px rgba(34, 197, 94, 0.16);
-  --shadow-card: 0 0 22px rgba(34, 197, 94, 0.16);
-}
-
-/* 26. Terracotta Dune */
-html[data-theme='terracotta-dune'] {
-  --bg-base: #1c110d;
-  --bg-surface: rgba(60, 32, 22, 0.8);
-  --bg-surface-strong: rgba(34, 18, 12, 0.94);
-  --bg-surface-hover: rgba(234, 88, 12, 0.18);
-  --bg-accent: #fb923c;
-  --bg-accent-2: #ea580c;
-  --accent-contrast: #1f0a02;
-  --text-primary: #fff7ed;
-  --text-secondary: rgba(254, 215, 170, 0.82);
-  --text-muted: rgba(251, 146, 60, 0.64);
-  --border-color: rgba(253, 186, 116, 0.26);
-  --radius: 22px;
-  --radius-card: 24px;
-}
-
-/* 27. Monochrome Slate */
-html[data-theme='monochrome-slate'] {
-  --bg-base: #0f1115;
-  --bg-surface: rgba(255, 255, 255, 0.07);
-  --bg-surface-strong: rgba(18, 20, 26, 0.94);
-  --bg-surface-hover: rgba(255, 255, 255, 0.14);
-  --bg-accent: #e5e7eb;
-  --bg-accent-2: #9ca3af;
-  --accent-contrast: #0f1115;
-  --text-primary: #f9fafb;
-  --text-secondary: #d1d5db;
-  --text-muted: #9ca3af;
-  --border-color: rgba(255, 255, 255, 0.16);
-  --radius: 16px;
-  --radius-card: 18px;
-}
-
-/* 28. Holographic Foil */
-html[data-theme='holographic-foil'] {
-  --bg-base: #0b0a14;
-  --bg-surface: rgba(255, 255, 255, 0.09);
-  --bg-surface-strong: rgba(17, 14, 30, 0.88);
-  --bg-surface-hover: rgba(192, 132, 252, 0.16);
-  --bg-accent: #c084fc;
-  --bg-accent-2: #22d3ee;
-  --accent-contrast: #10061f;
-  --text-primary: #faf5ff;
-  --text-secondary: rgba(233, 213, 255, 0.82);
-  --text-muted: rgba(34, 211, 238, 0.68);
-  --border-color: rgba(192, 132, 252, 0.42);
-  --radius: 24px;
-  --radius-card: 26px;
-  --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.45), 0 0 28px rgba(34, 211, 238, 0.2);
-}
-
-/* 29. Espresso Lounge */
-html[data-theme='espresso-lounge'] {
-  --bg-base: #140e0b;
-  --bg-surface: rgba(42, 29, 22, 0.86);
-  --bg-surface-strong: rgba(24, 16, 12, 0.94);
-  --bg-surface-hover: rgba(217, 119, 6, 0.16);
-  --bg-accent: #f59e0b;
-  --bg-accent-2: #fde68a;
-  --accent-contrast: #1a1004;
-  --text-primary: #fef3c7;
-  --text-secondary: rgba(253, 230, 138, 0.78);
-  --text-muted: rgba(217, 119, 6, 0.68);
-  --border-color: rgba(253, 230, 138, 0.22);
-  --radius: 18px;
-  --radius-card: 20px;
-}
-
-/* 30. Blueprint CAD */
-html[data-theme='blueprint-cad'] {
-  --bg-base: #071936;
-  --bg-surface: rgba(12, 39, 82, 0.84);
-  --bg-surface-strong: #092045;
-  --bg-surface-hover: rgba(96, 165, 250, 0.18);
-  --bg-accent: #60a5fa;
-  --bg-accent-2: #e0f2fe;
-  --accent-contrast: #06142c;
-  --text-primary: #eff6ff;
-  --text-secondary: #bfdbfe;
-  --text-muted: rgba(147, 197, 253, 0.68);
-  --border-color: rgba(147, 197, 253, 0.5);
-  --border-style: dashed;
-  --radius: 4px;
-  --radius-card: 4px;
-  --radius-button: 4px;
-  --radius-pill: 4px;
-  --radius-drawer: 4px;
-  --font-display: 'JetBrains Mono', monospace;
-  --font-body: 'JetBrains Mono', monospace;
+  --backdrop-saturate: 100%;
+  --nav-bg: #111115;
+  --player-bg: #141418;
 }
 
 /* ==========================================================================
-   Light Mode Parity — Applied AFTER themes with higher specificity so EVERY
-   one of the 30 themes switches cleanly between Dark and Light modes while
-   keeping its signature accent colors, radii, borders, shadows & typography!
+   Light Mode Parity for all 3 UI styles
    ========================================================================== */
 html[data-theme][data-mode='light'] {
-  --bg-base: #eef2f9;
-  --bg-surface: rgba(255, 255, 255, 0.78);
+  --bg-base: #edf2f8;
+  --bg-surface: rgba(255, 255, 255, 0.8);
   --bg-surface-strong: rgba(255, 255, 255, 0.94);
   --bg-surface-hover: rgba(15, 23, 42, 0.08);
   --text-primary: #0f172a;
   --text-secondary: rgba(15, 23, 42, 0.78);
-  --text-muted: rgba(51, 65, 85, 0.64);
-  --border-color: color-mix(in srgb, var(--bg-accent) 32%, rgba(15, 23, 42, 0.16));
-  --shadow-card: 0 18px 46px rgba(15, 23, 42, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --shadow-button: 0 6px 18px rgba(15, 23, 42, 0.09);
-  --nav-bg: rgba(255, 255, 255, 0.86);
-  --player-bg: rgba(255, 255, 255, 0.9);
+  --text-muted: rgba(51, 65, 85, 0.65);
+  --border-color: rgba(15, 23, 42, 0.14);
+  --nav-bg: rgba(255, 255, 255, 0.88);
+  --player-bg: rgba(255, 255, 255, 0.92);
 }
 
-html[data-theme='neobrutalism'][data-mode='light'] {
-  --bg-base: #fff3d6;
-  --bg-surface: #ffffff;
-  --bg-surface-strong: #fffdf7;
-  --bg-surface-hover: #ffe4a3;
-  --bg-accent: #ff5e3a;
-  --bg-accent-2: #7c3aed;
-  --accent-contrast: #111111;
-  --text-primary: #111111;
-  --text-secondary: #27272a;
-  --text-muted: #52525b;
-  --border-color: #111111;
-  --shadow: 6px 6px 0 #111111;
-  --shadow-card: 6px 6px 0 #111111;
-  --shadow-button: 3px 3px 0 #111111;
+html[data-theme='liquid-glass'][data-mode='light'] {
+  --bg-accent: #0284c7;
+  --bg-accent-2: #6366f1;
+  --accent-contrast: #ffffff;
+  --border-color: rgba(255, 255, 255, 0.75);
+  --shadow-card:
+    0 20px 50px rgba(15, 23, 42, 0.12),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95);
+  --shadow-button:
+    0 6px 16px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-html[data-theme='neumorphism'][data-mode='light'] {
-  --bg-base: #e4eaf2;
-  --bg-surface: #e4eaf2;
-  --bg-surface-strong: #e4eaf2;
-  --bg-surface-hover: #d9e1ec;
-  --border-color: rgba(15, 23, 42, 0.06);
-  --shadow: 10px 10px 22px #c5cdd9, -8px -8px 20px #ffffff;
-  --shadow-card: 12px 12px 26px #c5cdd9, -10px -10px 24px #ffffff;
-  --shadow-button: 6px 6px 12px #c5cdd9, -5px -5px 12px #ffffff;
+html[data-theme='claymorphism'][data-mode='light'] {
+  --bg-base: #eee9fa;
+  --bg-surface: #f7f4ff;
+  --bg-surface-strong: #ffffff;
+  --bg-accent: #db2777;
+  --bg-accent-2: #6366f1;
+  --accent-contrast: #ffffff;
+  --border-color: rgba(255, 255, 255, 0.85);
+  --shadow-card:
+    10px 12px 26px rgba(95, 76, 150, 0.2),
+    -6px -6px 18px rgba(255, 255, 255, 0.92),
+    inset 0 4px 10px rgba(255, 255, 255, 0.9),
+    inset 0 -5px 10px rgba(124, 98, 190, 0.12);
+  --shadow-button:
+    5px 6px 14px rgba(95, 76, 150, 0.18),
+    -3px -3px 10px rgba(255, 255, 255, 0.9);
 }
 
-html[data-theme='paper-ink'][data-mode='light'] {
-  --bg-base: #f5efe3;
-  --bg-surface: #fbf8f1;
-  --bg-surface-strong: #fffdf8;
-  --bg-surface-hover: #ede4d2;
-  --bg-accent: #9a3412;
-  --bg-accent-2: #c05621;
-  --accent-contrast: #fffdf8;
-  --text-primary: #1f1c18;
-  --text-secondary: #4a4238;
-  --text-muted: #786d5f;
-  --border-color: rgba(31, 28, 24, 0.22);
-}
-
-html[data-theme='swiss-editorial'][data-mode='light'] {
-  --bg-base: #f5f5f4;
+html[data-theme='default'][data-mode='light'] {
+  --bg-base: #f4f4f5;
   --bg-surface: #ffffff;
   --bg-surface-strong: #ffffff;
-  --border-color: rgba(15, 23, 42, 0.2);
-  --shadow: none;
+  --bg-surface-hover: #e4e4e7;
+  --bg-accent: #18181b;
+  --bg-accent-2: #52525b;
+  --accent-contrast: #fafafa;
+  --border-color: rgba(24, 24, 27, 0.14);
   --shadow-card: none;
+  --shadow-button: none;
+  --nav-bg: #ffffff;
+  --player-bg: #ffffff;
 }
 
-html[data-theme='blueprint-cad'][data-mode='light'] {
-  --bg-base: #e8f1ff;
-  --bg-surface: rgba(255, 255, 255, 0.85);
-  --border-color: #2563eb;
-  --border-style: dashed;
-}
-
-html[data-theme='terminal-crt'][data-mode='light'] {
-  --bg-base: #ecfdf5;
-  --bg-surface: #ffffff;
-  --bg-accent: #15803d;
-  --bg-accent-2: #22c55e;
-  --accent-contrast: #ffffff;
-  --border-color: #15803d;
+/* Disable heavy blur on Default style for ultra-fast rendering on low-end devices */
+html[data-theme='default'] .mw-sidebar,
+html[data-theme='default'] .mw-mini-player,
+html[data-theme='default'] .mw-bottom-dock,
+html[data-theme='default'] .settings-drawer,
+html[data-theme='default'] .panel-card,
+html[data-theme='default'] .media-card,
+html[data-theme='default'] .recent-card,
+html[data-theme='default'] .mix-card,
+html[data-theme='default'] .lyrics-panel,
+html[data-theme='default'] .np-queue-panel,
+html[data-theme='default'] .search-suggest-dropdown,
+html[data-theme='default'] .mini-popover {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
 }

@@ -145,6 +145,8 @@ export type ParticlePreset =
   | 'fireflies';
 export type VibrationIntensity = 'off' | 'light' | 'bass-only';
 export type ColorMode = 'dark' | 'light';
+export type NavAnimation = 'spring' | 'slide' | 'fade' | 'off';
+export type CardViewMode = 'grid' | 'stack' | 'list';
 export type PlayerStyle =
   | 'classic-glow'
   | 'spinning-vinyl'
@@ -210,6 +212,7 @@ export interface AppearanceSettings {
   wallpaper: WallpaperSettings;
   beatSync: BeatSyncSettings;
   lyricScale: number; // 0.85..1.35
+  navAnimation?: NavAnimation;
 }
 
 export interface ApiDebugEntry {

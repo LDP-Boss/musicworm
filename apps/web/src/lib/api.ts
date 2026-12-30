@@ -111,24 +111,94 @@ async function fetchJsonWithLog<T>(
   }
 }
 
+/* ==========================================================================
+   Frontend In-Memory + sessionStorage Search Cache (Instant Repeat / Prefix)
+   ========================================================================== */
+const SEARCH_CACHE_KEY = 'opplayer_search_cache_v1';
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 60;
+
+interface CachedSearchEntry {
+  data: SearchResponse;
+  expiresAt: number;
+}
+
+const memSearchCache = new Map<string, CachedSearchEntry>();
+
+function readSessionCache(): Record<string, CachedSearchEntry> {
+  try {
+    const raw = sessionStorage.getItem(SEARCH_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CachedSearchEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function getCachedSearch(key: string): SearchResponse | null {
+  const now = Date.now();
+  const mem = memSearchCache.get(key);
+  if (mem && mem.expiresAt > now) return mem.data;
+  if (mem) memSearchCache.delete(key);
+
+  const sessionMap = readSessionCache();
+  const stored = sessionMap[key];
+  if (stored && stored.expiresAt > now) {
+    memSearchCache.set(key, stored);
+    return stored.data;
+  }
+  return null;
+}
+
+function setCachedSearch(key: string, data: SearchResponse): void {
+  const entry: CachedSearchEntry = { data, expiresAt: Date.now() + SEARCH_CACHE_TTL_MS };
+  memSearchCache.set(key, entry);
+  if (memSearchCache.size > MAX_CACHE_ENTRIES) {
+    const firstKey = memSearchCache.keys().next().value;
+    if (firstKey) memSearchCache.delete(firstKey);
+  }
+  try {
+    const sessionMap = readSessionCache();
+    sessionMap[key] = entry;
+    const entries = Object.entries(sessionMap)
+      .sort((a, b) => b[1].expiresAt - a[1].expiresAt)
+      .slice(0, MAX_CACHE_ENTRIES);
+    sessionStorage.setItem(SEARCH_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function searchTracks(
   query: string,
   options?: { limit?: number; signal?: AbortSignal },
 ): Promise<SearchResponse> {
+  const trimmed = query.trim();
   const limit = options?.limit ?? 18;
+  const cacheKey = `${trimmed.toLowerCase()}::${limit}`;
+  const cached = trimmed ? getCachedSearch(cacheKey) : null;
+  if (cached) {
+    return { ...cached, cached: true, latencyMs: 1 };
+  }
+
   try {
     const data = await fetchJsonWithLog<SearchResponse>(
-      `/search?q=${encodeURIComponent(query)}&limit=${limit}`,
-      { signal: options?.signal, timeoutMs: 9000 },
+      `/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
+      { signal: options?.signal, timeoutMs: 8500 },
     );
-    return {
+    const cleaned: SearchResponse = {
       ...data,
       results: (data.results ?? []).filter((t) => !t.isDemoSynth && t.source !== 'demo').map(normalizeTrack),
     };
+    if (trimmed && cleaned.results.length > 0) {
+      setCachedSearch(cacheKey, cleaned);
+    }
+    return cleaned;
   } catch (err) {
     if (options?.signal?.aborted) throw err;
     return {
-      query,
+      query: trimmed,
       results: [],
       sources: { jiosaavn: 0, gaana: 0, youtube: 0, spotify: 0, local: 0, demo: 0 },
       cached: false,
@@ -198,17 +268,18 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
   const cleanedTitle = cleanTrackTitleForLookup(normalized.title);
   const cleanedArtist = cleanArtistForLookup(normalized.artist);
 
-  // 1. Try backend /stream endpoint (handles YouTube -> JioSaavn resolution server-side)
+  // Strictly ask backend /stream to match by title + artist + exact duration similarity
   try {
     const params = new URLSearchParams({
       id: normalized.sourceId || normalized.id,
       source: normalized.source,
       title: cleanedTitle || normalized.title,
       artist: cleanedArtist,
+      duration: normalized.duration > 0 ? String(Math.round(normalized.duration)) : '0',
     });
     const res = await fetchJsonWithLog<{ streamUrl?: string | null; duration?: number }>(
       `/stream?${params.toString()}`,
-      { timeoutMs: 8500 },
+      { timeoutMs: 9500 },
     );
     if (res.streamUrl) {
       return {
@@ -219,52 +290,7 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
       };
     }
   } catch {
-    // Continue to client-side /search JioSaavn fallback
-  }
-
-  // 2. Fallback: search directly using cleaned YouTube title (preferring JioSaavn playable streams)
-  const queries = [
-    cleanedTitle,
-    `${cleanedTitle} ${cleanedArtist}`.trim(),
-  ].filter((q, idx, arr) => q.length >= 2 && arr.indexOf(q) === idx);
-
-  for (const q of queries) {
-    try {
-      const res = await fetchJsonWithLog<SearchResponse>(
-        `/search?q=${encodeURIComponent(q)}&limit=10`,
-        { timeoutMs: 8500 },
-      );
-      const titleLower = cleanedTitle.toLowerCase();
-      const playable = (res.results ?? [])
-        .filter((t) => !t.isDemoSynth && t.source !== 'demo')
-        .map(normalizeTrack)
-        .filter((t) => Boolean(t.streamUrl));
-
-      if (playable.length) {
-        const jioPool = playable.filter((t) => t.source === 'jiosaavn');
-        const pool = jioPool.length ? jioPool : playable;
-        const match =
-          pool.find((t) => t.title.toLowerCase() === titleLower) ??
-          pool.find(
-            (t) =>
-              titleLower.length >= 3 &&
-              (t.title.toLowerCase().includes(titleLower) ||
-                titleLower.includes(t.title.toLowerCase())),
-          ) ??
-          pool[0];
-
-        if (match?.streamUrl) {
-          return {
-            ...normalized,
-            streamUrl: match.streamUrl,
-            duration: normalized.duration || match.duration,
-            isDemoSynth: false,
-          };
-        }
-      }
-    } catch {
-      // try next query
-    }
+    // Return track without wrong/stale streamUrl so caller skips cleanly instead of playing wrong song
   }
 
   return normalized;

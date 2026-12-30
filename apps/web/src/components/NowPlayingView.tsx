@@ -1,26 +1,34 @@
-import { useMemo, useState } from 'react';
+import { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Airplay,
   ArrowDown,
   ArrowUp,
-  Captions,
   CheckCircle2,
   Compass,
   Disc3,
   Download,
-  Heart,
+  Info,
   ListMusic,
   ListPlus,
   Loader2,
-  Palette,
+  MessageSquareQuote,
+  Moon,
+  MoreHorizontal,
   Pause,
   Play,
   Radio,
   Repeat,
   Search,
+  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
-  Users,
+  Sliders,
+  Star,
+  Volume1,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { LyricsResponse, PlayerStyle, Track } from '@have-n/shared';
@@ -29,15 +37,17 @@ import type { ArtworkPalette } from '../lib/colorSync';
 import { hapticLight, hapticMedium } from '../lib/haptics';
 import { formatTime } from '../lib/storage';
 import { LyricsPanel } from './LyricsPanel';
-import { NeonProgressLine } from './NeonProgressLine';
 
 interface Props {
-  styleMode: PlayerStyle;
+  styleMode?: PlayerStyle;
+  playingFromLabel?: string;
   track: Track | null;
   queue: Track[];
   queueIndex: number;
   isPlaying: boolean;
   currentTime: number;
+  durationSec?: number;
+  volume: number;
   isFav: boolean;
   shuffle: boolean;
   repeat: boolean;
@@ -50,7 +60,9 @@ interface Props {
   roomCode: string | null;
   participantCount: number;
   isDownloaded?: boolean;
-  onToggleStyleQuick?: () => void;
+  sleepTimerLabel?: string | null;
+  onSetSleepTimer?: (mode: 'off' | 15 | 30 | 45 | 60 | 'track') => void;
+  onVolumeChange: (v: number) => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -66,27 +78,24 @@ interface Props {
   onOpenPlaylistPopover: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onDownloadTrack: (track: Track) => void;
   downloadStatus?: 'loading' | 'done' | 'error';
-  onOpenAppearance: () => void;
+  onOpenEqualizer: () => void;
+  onOpenDevices: () => void;
+  onMinimize: () => void;
   onGoHome: () => void;
   onGoSearch: () => void;
+  onNotify?: (msg: string) => void;
 }
 
-const STYLE_LABELS: Record<PlayerStyle, string> = {
-  'classic-glow': 'Classic Glow',
-  'spinning-vinyl': 'Spinning Vinyl',
-  'lyric-focus': 'Lyric Focus',
-  'minimal-card': 'Minimal Card',
-  'immersive-full-bleed': 'Immersive Full-Bleed',
-};
+type StagePanel = 'art' | 'lyrics' | 'queue';
 
 export function NowPlayingView(props: Props) {
   const {
-    styleMode,
     track,
     queue,
     queueIndex,
     isPlaying,
     currentTime,
+    volume,
     isFav,
     shuffle,
     repeat,
@@ -95,40 +104,65 @@ export function NowPlayingView(props: Props) {
     lyricScale,
     beatSyncEnabled,
     audioStats,
+    palette,
     roomCode,
     participantCount,
+    sleepTimerLabel,
   } = props;
 
-  // Captions toggle: OFF (default) = single-line synced lyric above controls; ON = full multi-line synced lyrics
-  const [captionsExpanded, setCaptionsExpanded] = useState(false);
-  // Integrated in-player Queue drawer/panel
-  const [queueOpen, setQueueOpen] = useState(false);
+  const [stagePanel, setStagePanel] = useState<StagePanel>('art');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [showSleepPicker, setShowSleepPicker] = useState(false);
+  const touchStartXRef = useRef<number | null>(null);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
 
-  const artScale = beatSyncEnabled ? 1 + audioStats.bass * 0.045 : 1;
-  const glowScale = beatSyncEnabled ? 1 + audioStats.bass * 0.25 : 1;
+  const duration = Math.max(1, props.durationSec || track?.duration || 1);
+  const pct = Math.max(0, Math.min(100, (currentTime / duration) * 100));
+  const remaining = Math.max(0, duration - currentTime);
 
-  const activeLyric = useMemo(() => {
-    if (!lyrics?.lines?.length) return null;
-    let current = lyrics.lines[0];
-    for (let i = 0; i < lyrics.lines.length; i++) {
-      if (lyrics.lines[i].time <= currentTime + 0.25) current = lyrics.lines[i];
-      else break;
+  const prevTrack = queue.length > 1 ? queue[(queueIndex - 1 + queue.length) % queue.length] : null;
+  const nextTrack = queue.length > 1 ? queue[(queueIndex + 1) % queue.length] : null;
+
+  const artScale = beatSyncEnabled && isPlaying ? 1 + Math.min(0.035, audioStats.bass * 0.038) : 1;
+  const glowPrimary = palette?.primary || '#7dd3fc';
+  const glowSecondary = palette?.secondary || '#6366f1';
+
+  const seekFromClientX = (clientX: number) => {
+    const el = progressBarRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    props.onSeek(ratio * duration);
+  };
+
+  const handleShare = async () => {
+    if (!track) return;
+    const shareText = `${track.title} — ${track.artist}`;
+    const shareUrl = track.externalUrl || window.location.origin;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: track.title, text: shareText, url: shareUrl });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
+        props.onNotify?.('Link copied to clipboard');
+      }
+    } catch {
+      // cancelled share
     }
-    return current;
-  }, [lyrics, currentTime]);
+    setMenuOpen(false);
+  };
 
   if (!track) {
     return (
-      <section className="np-shell">
-        <div className="panel-card empty-state-card" style={{ minHeight: '56vh', justifyContent: 'center', flexDirection: 'column', textAlign: 'center', gap: 14 }}>
-          <Disc3 size={48} color="var(--bg-accent)" />
-          <div>
-            <h2 style={{ margin: '0 0 6px', fontFamily: 'var(--font-display)' }}>Nothing Playing Yet</h2>
-            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-              Choose a song from Home or Search to launch the fullscreen player.
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+      <section className="fp-single-screen">
+        <div className="fp-bg-scrim" />
+        <div className="fp-empty">
+          <Disc3 size={52} color="var(--bg-accent)" />
+          <h2>Nothing Playing</h2>
+          <p>Pick a song from Home or Search to open the player.</p>
+          <div style={{ display: 'flex', gap: 10 }}>
             <button
               type="button"
               className="pill-btn accent"
@@ -137,7 +171,7 @@ export function NowPlayingView(props: Props) {
                 props.onGoHome();
               }}
             >
-              <Compass size={15} /> Go to Home
+              <Compass size={15} /> Home
             </button>
             <button
               type="button"
@@ -147,7 +181,7 @@ export function NowPlayingView(props: Props) {
                 props.onGoSearch();
               }}
             >
-              <Search size={15} /> Search Music
+              <Search size={15} /> Search
             </button>
           </div>
         </div>
@@ -155,487 +189,575 @@ export function NowPlayingView(props: Props) {
     );
   }
 
-  const SingleLineCaption = !captionsExpanded ? (
-    <button
-      type="button"
-      className="single-line-caption"
-      onClick={() => setCaptionsExpanded(true)}
-      title="Tap to expand full synced lyrics"
+  const toggleStage = (target: StagePanel) => {
+    hapticLight();
+    setStagePanel((prev) => (prev === target ? 'art' : target));
+  };
+
+  return (
+    <section
+      className="fp-single-screen"
+      style={{
+        ['--fp-c1' as string]: glowPrimary,
+        ['--fp-c2' as string]: glowSecondary,
+      }}
+      aria-label="Fullscreen Player"
     >
-      <Captions size={14} className="caption-icon" />
-      <span>{activeLyric?.text || `♪ ${track.title} — ${track.artist}`}</span>
-    </button>
-  ) : null;
-
-  const ControlsRow = (
-    <div className="np-controls-block">
-      {SingleLineCaption}
-      <NeonProgressLine
-        currentTime={currentTime}
-        duration={track.duration || 200}
-        onSeek={props.onSeek}
+      {/* Smooth Album-Synced Ambient Backdrop */}
+      <div
+        className="fp-ambient-backdrop"
+        style={{
+          backgroundImage: `radial-gradient(circle at 24% 22%, ${glowPrimary}88 0%, transparent 56%), radial-gradient(circle at 76% 78%, ${glowSecondary}7a 0%, transparent 60%), url(${track.artworkUrl})`,
+          transform: `translateZ(0) scale(${(1.12 + (beatSyncEnabled && isPlaying ? audioStats.bass * 0.035 : 0)).toFixed(4)})`,
+        }}
       />
-      {/* Primary Transport Row */}
-      <div className="np-transport-primary">
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={() => {
-            hapticMedium();
-            props.onPrev();
-          }}
-          aria-label="Previous"
-          title="Previous"
-        >
-          <SkipBack size={20} />
-        </button>
-        <button
-          type="button"
-          className="play-btn large"
-          onClick={() => {
-            hapticMedium();
-            props.onTogglePlay();
-          }}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-          title={isPlaying ? 'Pause' : 'Play'}
-        >
-          {isPlaying ? (
-            <Pause size={26} fill="currentColor" />
-          ) : (
-            <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />
-          )}
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={() => {
-            hapticMedium();
-            props.onNext();
-          }}
-          aria-label="Next"
-          title="Next"
-        >
-          <SkipForward size={20} />
-        </button>
-      </div>
+      <div className="fp-bg-scrim" />
 
-      {/* Balanced Secondary Actions Row */}
-      <div className="np-secondary-controls">
-        <button
-          type="button"
-          className={`icon-btn ${isFav ? 'active' : ''}`}
-          onClick={() => {
-            hapticMedium();
-            props.onToggleFavorite();
-          }}
-          aria-label="Favorite"
-          title="Favorite"
-        >
-          <Heart size={16} fill={isFav ? '#fb7185' : 'none'} color={isFav ? '#fb7185' : 'currentColor'} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${props.isDownloaded || props.downloadStatus === 'done' ? 'active' : ''}`}
-          onClick={() => props.onDownloadTrack(track)}
-          disabled={props.downloadStatus === 'loading'}
-          aria-label={props.isDownloaded ? 'Already downloaded' : 'Download track'}
-          title={
-            props.downloadStatus === 'loading'
-              ? 'Downloading...'
-              : props.isDownloaded || props.downloadStatus === 'done'
-                ? 'Downloaded'
-                : 'Download'
-          }
-        >
-          {props.downloadStatus === 'loading' ? (
-            <Loader2 size={16} className="spin-icon" />
-          ) : props.isDownloaded || props.downloadStatus === 'done' ? (
-            <CheckCircle2 size={16} color="#34d399" />
-          ) : (
-            <Download size={16} />
-          )}
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${captionsExpanded ? 'active' : ''}`}
-          onClick={() => {
-            hapticLight();
-            setCaptionsExpanded((v) => !v);
-          }}
-          aria-label={captionsExpanded ? 'Collapse lyrics' : 'Expand full synced lyrics'}
-          aria-pressed={captionsExpanded}
-          title={captionsExpanded ? 'Captions: Full Lyrics (ON)' : 'Captions: Single Line (OFF)'}
-        >
-          <Captions size={16} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${queueOpen ? 'active' : ''}`}
-          onClick={() => {
-            hapticLight();
-            setQueueOpen((v) => !v);
-          }}
-          aria-label="Toggle Queue"
-          aria-expanded={queueOpen}
-          title="Queue"
-        >
-          <ListMusic size={16} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${shuffle ? 'active' : ''}`}
-          onClick={() => {
-            hapticLight();
-            props.onToggleShuffle();
-          }}
-          aria-label="Shuffle"
-          title="Shuffle"
-        >
-          <Shuffle size={15} />
-        </button>
-        <button
-          type="button"
-          className={`icon-btn ${repeat ? 'active' : ''}`}
-          onClick={() => {
-            hapticLight();
-            props.onToggleRepeat();
-          }}
-          aria-label="Repeat"
-          title="Repeat"
-        >
-          <Repeat size={15} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={props.onOpenPlaylistPopover}
-          aria-label="Add to Playlist"
-          title="Add to Playlist"
-        >
-          <ListPlus size={16} />
-        </button>
-      </div>
-    </div>
-  );
-
-  const TopBar = (
-    <div className="np-topbar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span className="badge">{track.source.toUpperCase()}</span>
-        {autoplayRadio && (
+      <div className="fp-inner">
+        {/* TOP: Subtle Grabber Handle + "Playing from ..." */}
+        <header className="fp-top-header">
           <button
             type="button"
-            className="chip active"
-            style={{ padding: '4px 10px' }}
-            onClick={props.onToggleAutoplay}
+            className="fp-grabber-btn"
+            onClick={() => {
+              hapticLight();
+              props.onMinimize();
+            }}
+            aria-label="Minimize player"
+            title="Minimize player"
           >
-            <Radio size={12} /> Radio
+            <span className="fp-grabber-pill" />
           </button>
-        )}
-        {roomCode && (
-          <span className="room-live-inline">
-            <Users size={12} /> {roomCode} · {participantCount}
+          <span className="fp-playing-from">
+            {props.playingFromLabel || (roomCode ? `Room · ${roomCode} (${participantCount})` : 'Playing from Queue')}
           </span>
-        )}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          className={`chip ${captionsExpanded ? 'active' : ''}`}
-          onClick={() => setCaptionsExpanded((v) => !v)}
-        >
-          <Captions size={12} /> CC {captionsExpanded ? 'ON' : 'OFF'}
-        </button>
-        <button
-          type="button"
-          className={`chip ${queueOpen ? 'active' : ''}`}
-          onClick={() => setQueueOpen((v) => !v)}
-        >
-          <ListMusic size={12} /> Queue ({queue.length})
-        </button>
-        <button type="button" className="chip" onClick={props.onToggleStyleQuick || props.onOpenAppearance} title="Switch Classic Glass / Immersive">
-          <Palette size={12} /> {styleMode === 'immersive-full-bleed' ? 'Immersive' : 'Classic Glass'}
-        </button>
-      </div>
-    </div>
-  );
+        </header>
 
-  const QueuePanel = queueOpen ? (
-    <aside className="np-queue-panel" aria-label="Up Next Queue">
-      <div className="np-queue-header">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-          <ListMusic size={15} /> Up Next ({queue.length})
-        </span>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <button
-            type="button"
-            className={`chip ${autoplayRadio ? 'active' : ''}`}
-            onClick={props.onToggleAutoplay}
-            style={{ padding: '4px 9px' }}
-          >
-            <Radio size={11} /> {autoplayRadio ? 'Auto' : 'Off'}
-          </button>
-          <button type="button" className="chip" onClick={props.onRefillRadio} style={{ padding: '4px 9px' }}>
-            Refill
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 28, height: 28 }}
-            onClick={() => setQueueOpen(false)}
-            aria-label="Close Queue"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
-
-      <div className="np-queue-list">
-        {queue.map((t, idx) => {
-          const isCurrent = idx === queueIndex;
-          return (
-            <div key={`${t.id}-${idx}`} className={`track-row ${isCurrent ? 'current-row' : ''}`}>
-              <span className="queue-num">{idx + 1}</span>
-              <img src={t.artworkUrl} alt={t.title} />
-              <div
-                className="track-row-info"
-                onClick={() => props.onJumpToIndex(idx)}
-                style={{ cursor: 'pointer' }}
-              >
-                <strong>
-                  {t.title} {isCurrent && <span className="badge">Now</span>}
-                </strong>
-                <span>{t.artist}</span>
-              </div>
-              <span className="track-dur">{formatTime(t.duration)}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ width: 26, height: 26 }}
-                disabled={idx === 0}
-                onClick={() => props.onMoveQueueItem(idx, idx - 1)}
-                title="Move up"
-              >
-                <ArrowUp size={12} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ width: 26, height: 26 }}
-                disabled={idx === queue.length - 1}
-                onClick={() => props.onMoveQueueItem(idx, idx + 1)}
-                title="Move down"
-              >
-                <ArrowDown size={12} />
-              </button>
-              {!isCurrent && (
+        {/* CENTER STAGE: Artwork Carousel OR In-Place Lyrics / Queue (No Scrolling Below Controls) */}
+        <div
+          className="fp-stage-slot"
+          onTouchStart={(e) => {
+            if (stagePanel !== 'art') return;
+            touchStartXRef.current = e.touches[0].clientX;
+          }}
+          onTouchEnd={(e) => {
+            if (stagePanel !== 'art' || touchStartXRef.current === null) return;
+            const dx = e.changedTouches[0].clientX - touchStartXRef.current;
+            touchStartXRef.current = null;
+            if (Math.abs(dx) > 52) {
+              hapticMedium();
+              if (dx < 0) props.onNext();
+              else props.onPrev();
+            }
+          }}
+        >
+          {stagePanel === 'art' && (
+            <div className="fp-carousel" key={track.id}>
+              {prevTrack && (
                 <button
                   type="button"
-                  className="icon-btn"
-                  style={{ width: 26, height: 26 }}
-                  onClick={() => props.onRemoveQueueItem(idx)}
-                  title="Remove"
+                  className="fp-peek-card left"
+                  onClick={() => {
+                    hapticMedium();
+                    props.onPrev();
+                  }}
+                  aria-label={`Previous: ${prevTrack.title}`}
                 >
-                  <X size={12} />
+                  <img src={prevTrack.artworkUrl} alt="" />
+                </button>
+              )}
+
+              <div
+                className="fp-main-art-wrap"
+                style={{ transform: `translateZ(0) scale(${artScale.toFixed(4)})` }}
+              >
+                <img
+                  src={track.artworkUrl}
+                  alt={track.title}
+                  className="fp-main-art"
+                  draggable={false}
+                />
+              </div>
+
+              {nextTrack && (
+                <button
+                  type="button"
+                  className="fp-peek-card right"
+                  onClick={() => {
+                    hapticMedium();
+                    props.onNext();
+                  }}
+                  aria-label={`Next: ${nextTrack.title}`}
+                >
+                  <img src={nextTrack.artworkUrl} alt="" />
                 </button>
               )}
             </div>
-          );
-        })}
-      </div>
-    </aside>
-  ) : null;
+          )}
 
-  // 1. SPINNING VINYL
-  if (styleMode === 'spinning-vinyl') {
-    return (
-      <section className="np-shell np-vinyl-layout">
-        {TopBar}
-        <div className={captionsExpanded ? 'np-vinyl-grid' : 'np-centered-wrap'}>
-          <div className="vinyl-stage">
-            <div
-              className="art-glow"
-              style={{ transform: `scale(${glowScale.toFixed(3)})`, opacity: 0.45 + audioStats.bass * 0.45 }}
-            />
-            <div className={`vinyl-disc ${isPlaying ? 'spinning' : ''}`}>
-              <div className="vinyl-grooves" />
-              <img className="vinyl-label-art" src={track.artworkUrl} alt={track.title} />
-              <div className="vinyl-hole" />
+          {stagePanel === 'lyrics' && (
+            <div className="fp-overlay-panel">
+              <LyricsPanel
+                lyrics={lyrics}
+                currentTime={currentTime}
+                lyricScale={lyricScale}
+                onSeek={props.onSeek}
+              />
             </div>
-            <div className={`vinyl-tonearm ${isPlaying ? 'engaged' : ''}`} aria-hidden="true">
-              <div className="tonearm-base" />
-              <div className="tonearm-shaft" />
-              <div className="tonearm-head" />
-            </div>
-          </div>
+          )}
 
-          <div className="np-info-col" style={!captionsExpanded ? { width: 'min(100%, 560px)', alignItems: 'center' } : undefined}>
-            <h1 className="track-title" style={{ textAlign: captionsExpanded ? 'left' : 'center' }}>
-              {track.title}
-            </h1>
-            <p className="track-artist" style={{ textAlign: captionsExpanded ? 'left' : 'center' }}>
-              {track.artist}
-            </p>
-            <div className="track-submeta" style={{ justifyContent: captionsExpanded ? 'flex-start' : 'center' }}>
-              <span>{track.album}</span>
-              {track.language && <span>· {track.language}</span>}
-              {track.bpm && <span>· {track.bpm} BPM</span>}
-            </div>
-            {ControlsRow}
-            {captionsExpanded && (
-              <div style={{ marginTop: 14, width: '100%' }}>
-                <LyricsPanel lyrics={lyrics} currentTime={currentTime} lyricScale={lyricScale * 0.94} onSeek={props.onSeek} />
+          {stagePanel === 'queue' && (
+            <div className="fp-overlay-panel fp-queue-overlay" aria-label="Up Next Queue">
+              <div className="fp-queue-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <strong>Up Next ({queue.length})</strong>
+                  <button
+                    type="button"
+                    className={`fp-mini-chip ${shuffle ? 'active' : ''}`}
+                    onClick={() => {
+                      hapticLight();
+                      props.onToggleShuffle();
+                    }}
+                  >
+                    <Shuffle size={12} /> Shuffle
+                  </button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`fp-mini-chip ${autoplayRadio ? 'active' : ''}`}
+                    onClick={() => {
+                      hapticLight();
+                      props.onToggleAutoplay();
+                    }}
+                  >
+                    <Radio size={11} /> {autoplayRadio ? 'Auto' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-mini-chip"
+                    onClick={() => {
+                      hapticLight();
+                      props.onRefillRadio();
+                    }}
+                  >
+                    Refill
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
-        {QueuePanel}
-      </section>
-    );
-  }
-
-  // 2. LYRIC FOCUS
-  if (styleMode === 'lyric-focus') {
-    return (
-      <section className="np-shell np-lyric-focus-layout">
-        {TopBar}
-        <div className="lyric-focus-header">
-          <img
-            src={track.artworkUrl}
-            alt={track.title}
-            className="lyric-focus-art"
-            style={{ transform: `scale(${artScale.toFixed(4)})` }}
-          />
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <h1 className="lyric-focus-title">{track.title}</h1>
-            <p className="track-artist" style={{ margin: '2px 0 0' }}>{track.artist} · {track.album}</p>
-          </div>
-        </div>
-        {captionsExpanded && (
-          <div className="lyric-focus-stage">
-            <LyricsPanel
-              lyrics={lyrics}
-              currentTime={currentTime}
-              lyricScale={lyricScale * 1.24}
-              onSeek={props.onSeek}
-            />
-          </div>
-        )}
-        {ControlsRow}
-        {QueuePanel}
-      </section>
-    );
-  }
-
-  // 3. MINIMAL CARD
-  if (styleMode === 'minimal-card') {
-    return (
-      <section className="np-shell np-minimal-layout">
-        {TopBar}
-        <div className="minimal-glass-card">
-          <img
-            src={track.artworkUrl}
-            alt={track.title}
-            className="minimal-card-art"
-            style={{ transform: `scale(${artScale.toFixed(4)})` }}
-          />
-          <div className="minimal-card-body">
-            <div>
-              <h1 className="track-title" style={{ textAlign: 'left', fontSize: 'clamp(1.4rem, 2.4vw, 2rem)' }}>
-                {track.title}
-              </h1>
-              <p className="track-artist" style={{ textAlign: 'left' }}>{track.artist} · {track.album}</p>
-            </div>
-            <div className="waveform-bars" aria-hidden="true">
-              {audioStats.bars.map((val, i) => (
-                <span key={i} className="waveform-bar" style={{ height: `${Math.max(10, val * 100)}%` }} />
-              ))}
-            </div>
-            {ControlsRow}
-          </div>
-        </div>
-        {captionsExpanded && (
-          <LyricsPanel lyrics={lyrics} currentTime={currentTime} lyricScale={lyricScale} onSeek={props.onSeek} />
-        )}
-        {QueuePanel}
-      </section>
-    );
-  }
-
-  // 4. IMMERSIVE FULL-BLEED (Edge-to-edge album color extraction + blurred backdrop)
-  if (styleMode === 'immersive-full-bleed') {
-    const p1 = props.palette?.primary || '#38bdf8';
-    const p2 = props.palette?.secondary || '#6366f1';
-    return (
-      <section className="np-shell np-bleed-layout">
-        <div
-          className="bleed-bg-image"
-          style={{
-            backgroundImage: `radial-gradient(circle at 22% 24%, ${p1}aa 0%, transparent 52%), radial-gradient(circle at 78% 76%, ${p2}aa 0%, transparent 56%), url(${track.artworkUrl})`,
-            transform: `translateZ(0) scale(${(1.06 + (beatSyncEnabled ? audioStats.bass * 0.032 : 0)).toFixed(4)})`,
-            transition: 'background-image 0.9s ease, transform 0.35s ease-out',
-          }}
-        />
-        <div className="bleed-scrim" />
-        <div className="bleed-foreground">
-          {TopBar}
-          <div className={captionsExpanded ? 'bleed-grid' : 'np-centered-wrap'}>
-            <div className="bleed-meta-col" style={!captionsExpanded ? { width: 'min(100%, 540px)', alignItems: 'center', display: 'flex', flexDirection: 'column' } : undefined}>
-              <div className="bleed-mini-cover">
-                <img src={track.artworkUrl} alt={track.title} />
+              <div className="fp-queue-scroll">
+                {queue.map((t, idx) => {
+                  const isCurrent = idx === queueIndex;
+                  return (
+                    <div
+                      key={`${t.id}-${idx}`}
+                      className={`fp-queue-row ${isCurrent ? 'current' : ''}`}
+                    >
+                      <img src={t.artworkUrl} alt={t.title} />
+                      <div
+                        className="fp-queue-meta"
+                        onClick={() => {
+                          hapticLight();
+                          props.onJumpToIndex(idx);
+                        }}
+                      >
+                        <strong>{t.title}</strong>
+                        <span>{t.artist}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="fp-q-icon"
+                        disabled={idx === 0}
+                        onClick={() => props.onMoveQueueItem(idx, idx - 1)}
+                        aria-label="Move up"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="fp-q-icon"
+                        disabled={idx === queue.length - 1}
+                        onClick={() => props.onMoveQueueItem(idx, idx + 1)}
+                        aria-label="Move down"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      {!isCurrent && (
+                        <button
+                          type="button"
+                          className="fp-q-icon"
+                          onClick={() => props.onRemoveQueueItem(idx)}
+                          aria-label="Remove from queue"
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <h1 className="track-title" style={{ textAlign: captionsExpanded ? 'left' : 'center', color: '#fff' }}>
-                {track.title}
-              </h1>
-              <p className="track-artist" style={{ textAlign: captionsExpanded ? 'left' : 'center', color: 'rgba(255,255,255,0.82)' }}>
-                {track.artist} · {track.album}
-              </p>
-              {ControlsRow}
             </div>
-            {captionsExpanded && (
-              <LyricsPanel lyrics={lyrics} currentTime={currentTime} lyricScale={lyricScale} onSeek={props.onSeek} />
-            )}
-          </div>
-          {QueuePanel}
+          )}
         </div>
-      </section>
-    );
-  }
 
-  // 5. CLASSIC GLOW (default)
-  return (
-    <section className="np-shell">
-      {TopBar}
-      <div className={captionsExpanded ? 'now-playing-stage' : 'np-centered-wrap'}>
-        <div className="art-column" style={!captionsExpanded ? { width: 'min(100%, 560px)' } : undefined}>
-          <div className="art-halo-wrap">
+        {/* BOTTOM CONTROLS CLUSTER (Always Visible Without Scrolling) */}
+        <div className="fp-controls-cluster">
+          {/* Title Row: Bold Song Title + Muted Artist | Star Favorite + Three Dots */}
+          <div className="fp-title-row">
+            <div className="fp-title-meta">
+              <h1 className="fp-song-title">{track.title}</h1>
+              <p className="fp-song-artist">{track.artist}</p>
+            </div>
+            <div className="fp-title-actions">
+              <button
+                type="button"
+                className={`fp-circle-btn ${isFav ? 'fav-active' : ''}`}
+                onClick={() => {
+                  hapticMedium();
+                  props.onToggleFavorite();
+                }}
+                aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
+                title="Favorite"
+              >
+                <Star
+                  size={18}
+                  fill={isFav ? '#ffffff' : 'none'}
+                  color="#ffffff"
+                />
+              </button>
+              <button
+                type="button"
+                className="fp-circle-btn"
+                onClick={() => {
+                  hapticLight();
+                  setShowInfo(false);
+                  setShowSleepPicker(false);
+                  setMenuOpen(true);
+                }}
+                aria-label="More options"
+                title="More options"
+              >
+                <MoreHorizontal size={19} color="#ffffff" />
+              </button>
+            </div>
+          </div>
+
+          {/* Clean White Pill Progress Bar + Elapsed / -Remaining Timestamps */}
+          <div className="fp-progress-block">
             <div
-              className="art-glow"
-              style={{
-                transform: `scale(${glowScale.toFixed(3)})`,
-                opacity: 0.55 + audioStats.bass * 0.42,
+              ref={progressBarRef}
+              className="fp-pill-track-hit"
+              role="slider"
+              tabIndex={0}
+              aria-label="Seek position"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(duration)}
+              aria-valuenow={Math.round(currentTime)}
+              onPointerDown={(e) => {
+                draggingRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                seekFromClientX(e.clientX);
               }}
-            />
-            <div className="art-frame" style={{ transform: `scale(${artScale.toFixed(4)})` }}>
-              <img src={track.artworkUrl} alt={track.title} />
+              onPointerMove={(e) => {
+                if (draggingRef.current) seekFromClientX(e.clientX);
+              }}
+              onPointerUp={() => {
+                draggingRef.current = false;
+              }}
+            >
+              <div className="fp-pill-track">
+                <div className="fp-pill-fill" style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+            <div className="fp-time-row">
+              <span>{formatTime(currentTime)}</span>
+              <span>-{formatTime(remaining)}</span>
             </div>
           </div>
-          <div className="track-meta-center">
-            <h1 className="track-title">{track.title}</h1>
-            <p className="track-artist">{track.artist}</p>
-            <div className="track-submeta">
-              <span>{track.album}</span>
-              {track.language && <span>· {track.language}</span>}
-              {track.bpm && <span>· {track.bpm} BPM</span>}
-            </div>
+
+          {/* Centered Prev / Play-Pause / Next ONLY */}
+          <div className="fp-transport-row">
+            <button
+              type="button"
+              className="fp-transport-btn"
+              onClick={() => {
+                hapticMedium();
+                props.onPrev();
+              }}
+              aria-label="Previous track"
+            >
+              <SkipBack size={32} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              className="fp-transport-btn play"
+              onClick={() => {
+                hapticMedium();
+                props.onTogglePlay();
+              }}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isPlaying ? (
+                <Pause size={44} fill="currentColor" />
+              ) : (
+                <Play size={44} fill="currentColor" style={{ marginLeft: 4 }} />
+              )}
+            </button>
+            <button
+              type="button"
+              className="fp-transport-btn"
+              onClick={() => {
+                hapticMedium();
+                props.onNext();
+              }}
+              aria-label="Next track"
+            >
+              <SkipForward size={32} fill="currentColor" />
+            </button>
           </div>
-          {ControlsRow}
+
+          {/* Clean Horizontal Volume Slider w/ Low/High Speaker Icons */}
+          <div className="fp-volume-row">
+            <button
+              type="button"
+              className="fp-vol-icon-btn"
+              onClick={() => props.onVolumeChange(volume > 0 ? 0 : 0.78)}
+              aria-label={volume === 0 ? 'Unmute' : 'Mute'}
+            >
+              {volume === 0 ? <VolumeX size={16} /> : <Volume1 size={16} />}
+            </button>
+            <div className="fp-vol-slider-wrap">
+              <div className="fp-vol-fill" style={{ width: `${Math.round(volume * 100)}%` }} />
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={volume}
+                aria-label="Volume"
+                onChange={(e) => props.onVolumeChange(Number(e.target.value))}
+                className="fp-vol-input"
+              />
+            </div>
+            <button
+              type="button"
+              className="fp-vol-icon-btn"
+              onClick={() => props.onVolumeChange(1)}
+              aria-label="Max volume"
+            >
+              <Volume2 size={16} />
+            </button>
+          </div>
+
+          {/* Bottom Action Row: 3 Icons ONLY */}
+          <nav className="fp-bottom-3-row" aria-label="Player panels">
+            <button
+              type="button"
+              className={`fp-bottom-icon ${stagePanel === 'lyrics' ? 'active' : ''}`}
+              onClick={() => toggleStage('lyrics')}
+              aria-label="Lyrics"
+              aria-pressed={stagePanel === 'lyrics'}
+              title="Lyrics"
+            >
+              <MessageSquareQuote size={20} />
+            </button>
+            <button
+              type="button"
+              className={`fp-bottom-icon ${roomCode ? 'active' : ''}`}
+              onClick={() => {
+                hapticLight();
+                props.onOpenDevices();
+              }}
+              aria-label="Audio Output and Room Devices"
+              title="Audio Output / Listen Together Room"
+            >
+              <Airplay size={20} />
+              {roomCode && <span className="fp-dot-indicator" />}
+            </button>
+            <button
+              type="button"
+              className={`fp-bottom-icon ${stagePanel === 'queue' ? 'active' : ''}`}
+              onClick={() => toggleStage('queue')}
+              aria-label="Queue"
+              aria-pressed={stagePanel === 'queue'}
+              title="Queue & Shuffle"
+            >
+              <ListMusic size={20} />
+              {shuffle && <span className="fp-dot-indicator" />}
+            </button>
+          </nav>
         </div>
-        {captionsExpanded && (
-          <LyricsPanel lyrics={lyrics} currentTime={currentTime} lyricScale={lyricScale} onSeek={props.onSeek} />
-        )}
       </div>
-      {QueuePanel}
+
+      {/* ••• Three-Dots Frosted Bottom Sheet / Popover */}
+      {menuOpen &&
+        createPortal(
+          <div
+            className="fp-sheet-backdrop"
+            onClick={() => setMenuOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Track options"
+          >
+            <div className="fp-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="fp-sheet-grabber" />
+              <div className="fp-sheet-track">
+                <img src={track.artworkUrl} alt={track.title} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong>{track.title}</strong>
+                  <span>{track.artist}</span>
+                </div>
+                <button
+                  type="button"
+                  className="fp-q-icon"
+                  onClick={() => setMenuOpen(false)}
+                  aria-label="Close menu"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {showInfo ? (
+                <div className="fp-sheet-info">
+                  <div><span>Album</span><strong>{track.album || 'Single'}</strong></div>
+                  <div><span>Source</span><strong>{track.source.toUpperCase()}</strong></div>
+                  <div><span>Duration</span><strong>{formatTime(duration)}</strong></div>
+                  {track.year && <div><span>Year</span><strong>{track.year}</strong></div>}
+                  <div><span>Track ID</span><strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>{track.id}</strong></div>
+                  <button type="button" className="fp-sheet-item" onClick={() => setShowInfo(false)}>
+                    Back to Options
+                  </button>
+                </div>
+              ) : showSleepPicker ? (
+                <div className="fp-sheet-sleep">
+                  <div className="fp-sheet-subhead">Sleep Timer</div>
+                  <div className="chip-grid">
+                    {([
+                      ['off', 'Off'],
+                      [15, '15 min'],
+                      [30, '30 min'],
+                      [45, '45 min'],
+                      [60, '60 min'],
+                      ['track', 'End of Track'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={String(val)}
+                        type="button"
+                        className={`chip ${sleepTimerLabel === label || (val === 'off' && !sleepTimerLabel) ? 'active' : ''}`}
+                        onClick={() => {
+                          hapticLight();
+                          props.onSetSleepTimer?.(val);
+                          setShowSleepPicker(false);
+                          setMenuOpen(false);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="fp-sheet-list">
+                  <div className="fp-sheet-toggles">
+                    <button
+                      type="button"
+                      className={`fp-sheet-tile ${shuffle ? 'active' : ''}`}
+                      onClick={() => {
+                        hapticLight();
+                        props.onToggleShuffle();
+                      }}
+                    >
+                      <Shuffle size={18} />
+                      <span>Shuffle</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`fp-sheet-tile ${repeat ? 'active' : ''}`}
+                      onClick={() => {
+                        hapticLight();
+                        props.onToggleRepeat();
+                      }}
+                    >
+                      <Repeat size={18} />
+                      <span>Repeat</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`fp-sheet-tile ${props.isDownloaded || props.downloadStatus === 'done' ? 'active' : ''}`}
+                      disabled={props.downloadStatus === 'loading'}
+                      onClick={() => {
+                        props.onDownloadTrack(track);
+                        setMenuOpen(false);
+                      }}
+                    >
+                      {props.downloadStatus === 'loading' ? (
+                        <Loader2 size={18} className="spin-icon" />
+                      ) : props.isDownloaded || props.downloadStatus === 'done' ? (
+                        <CheckCircle2 size={18} color="#34d399" />
+                      ) : (
+                        <Download size={18} />
+                      )}
+                      <span>
+                        {props.downloadStatus === 'loading'
+                          ? 'Saving...'
+                          : props.isDownloaded || props.downloadStatus === 'done'
+                            ? 'Downloaded'
+                            : 'Download MP3'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <button type="button" className="fp-sheet-item" onClick={() => void handleShare()}>
+                    <Share2 size={18} /> Share Song
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-sheet-item"
+                    onClick={(e) => {
+                      setMenuOpen(false);
+                      props.onOpenPlaylistPopover(e);
+                    }}
+                  >
+                    <ListPlus size={18} /> Add to Playlist
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-sheet-item"
+                    onClick={() => {
+                      hapticLight();
+                      setMenuOpen(false);
+                      props.onOpenEqualizer();
+                    }}
+                  >
+                    <Sliders size={18} /> Equalizer
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-sheet-item"
+                    onClick={() => {
+                      hapticLight();
+                      setShowSleepPicker(true);
+                    }}
+                  >
+                    <Moon size={18} /> Sleep Timer
+                    {sleepTimerLabel && <span className="badge ok" style={{ marginLeft: 'auto' }}>{sleepTimerLabel}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-sheet-item"
+                    onClick={() => {
+                      hapticLight();
+                      setShowInfo(true);
+                    }}
+                  >
+                    <Info size={18} /> Song Info
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

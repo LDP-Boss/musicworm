@@ -1,7 +1,8 @@
 const DB_NAME = 'have-n-offline-v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_WALLPAPERS = 'wallpapers';
 const STORE_LOCAL_FILES = 'local_files';
+const STORE_DOWNLOADS = 'downloads';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -14,10 +15,60 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_LOCAL_FILES)) {
         db.createObjectStore(STORE_LOCAL_FILES, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
+        db.createObjectStore(STORE_DOWNLOADS, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+export interface StoredDownloadBlob {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  blob: Blob;
+  savedAt: number;
+}
+
+export async function saveDownloadedBlob(record: StoredDownloadBlob): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_DOWNLOADS, 'readwrite');
+    tx.objectStore(STORE_DOWNLOADS).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadDownloadedBlob(id: string): Promise<StoredDownloadBlob | null> {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOADS, 'readonly');
+      const req = tx.objectStore(STORE_DOWNLOADS).get(id);
+      req.onsuccess = () => resolve((req.result as StoredDownloadBlob) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDownloadedBlob(id: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOADS, 'readwrite');
+      tx.objectStore(STORE_DOWNLOADS).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
 }
 
 export interface StoredWallpaperRecord {

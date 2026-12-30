@@ -30,6 +30,7 @@ class OpplayerAudioEngine {
   private isPlaying = false;
   private volume = 0.78;
   private lastVibrateMs = 0;
+  private rollingBassAvg = 0;
   private onPlaybackError: ((track: Track, reason: string) => void) | null = null;
   private eqSettings: EqualizerSettings = {
     enabled: true,
@@ -259,11 +260,12 @@ class OpplayerAudioEngine {
       return;
     }
 
+    // Always hard-clear the previous audio src before binding the new track so a stale song never plays
     el.pause();
+    el.removeAttribute('src');
+    el.load();
     el.crossOrigin = 'anonymous';
-    if (el.src !== resolvedUrl) {
-      el.src = resolvedUrl;
-    }
+    el.src = resolvedUrl;
     el.load();
 
     if (autoPlay) {
@@ -380,7 +382,10 @@ class OpplayerAudioEngine {
       bars.push(Math.max(0.08, Math.min(1, val * 1.15)));
     }
 
-    const isBeatHit = bass > 0.72;
+    // Adaptive bass energy average so haptics respond cleanly to real music peaks without buzzing continuously
+    this.rollingBassAvg = this.rollingBassAvg * 0.92 + bass * 0.08;
+    const peakDelta = bass - this.rollingBassAvg;
+    const isBeatHit = bass > 0.64 && peakDelta > 0.07;
     let vibrationTriggered = false;
 
     if (
@@ -390,12 +395,19 @@ class OpplayerAudioEngine {
       typeof navigator !== 'undefined' &&
       typeof navigator.vibrate === 'function'
     ) {
-      const threshold = vibration === 'light' ? 0.8 : 0.72;
+      const threshold = vibration === 'light' ? 0.72 : 0.62;
+      const minDelta = vibration === 'light' ? 0.09 : 0.06;
+      const cooldown = vibration === 'light' ? 320 : 240;
       const now = performance.now();
-      if (bass > threshold && now - this.lastVibrateMs >= 250) {
+      if (bass > threshold && peakDelta > minDelta && now - this.lastVibrateMs >= cooldown) {
         this.lastVibrateMs = now;
+        const pulseMs = Math.round(
+          vibration === 'light'
+            ? 10 + bass * 10
+            : 14 + Math.min(1, peakDelta * 3 + bass * 0.6) * 18,
+        );
         try {
-          navigator.vibrate(vibration === 'light' ? 14 : 25);
+          navigator.vibrate(Math.max(8, Math.min(34, pulseMs)));
           vibrationTriggered = true;
         } catch {
           // unsupported

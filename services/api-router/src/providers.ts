@@ -5,10 +5,190 @@ import { deduplicateTracks, parseLrc } from './cache.js';
 const env = process.env;
 const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
 
-function safeFetch(url: string, init: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+const DEFAULT_FETCH_HEADERS: Record<string, string> = {
+  Connection: 'keep-alive',
+  'Accept-Encoding': 'gzip, deflate, br',
+};
+
+async function safeFetch(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 5500,
+  retries = 1,
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        ...init,
+        headers: {
+          ...DEFAULT_FETCH_HEADERS,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+        signal: controller.signal,
+      });
+      if (res.status >= 500 && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 180 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 180 * (attempt + 1)));
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Upstream request failed');
+}
+
+function parseIsoDuration(iso?: string): number {
+  if (!iso) return 0;
+  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+  if (!match) return 0;
+  const h = Number(match[1] || 0);
+  const m = Number(match[2] || 0);
+  const s = Number(match[3] || 0);
+  return h * 3600 + m * 60 + s;
+}
+
+const NOISE_VERSION_TAGS = [
+  'remix',
+  'lofi',
+  'lo-fi',
+  'slowed',
+  'reverb',
+  'karaoke',
+  'instrumental',
+  'cover',
+  'live',
+  '8d',
+  'mashup',
+  'unplugged',
+  'acoustic',
+  'sped up',
+  'nightcore',
+  'dj ',
+  'bass boosted',
+];
+
+function tokenizeNormalized(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !['the', 'and', 'from', 'feat', 'song', 'video', 'audio', 'official'].includes(w));
+}
+
+export function cleanMatchTitle(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .split('|')[0]
+    .split('#')[0]
+    .replace(
+      /[\[(][^\]\)]*(official|video|audio|lyric|lyrics|lyrical|4k|hd|uhd|full song|promo|teaser|trailer|status|whatsapp|song|music video|visualizer|remastered|jukebox|ost|bgm|ft\.|feat\.)[^\]\)]*[\])]/gi,
+      ' ',
+    )
+    .replace(
+      /\s[-–—]\s*(official|full|video|audio|lyric|lyrical|music|promo|teaser|4k|hd|song).*$/i,
+      '',
+    )
+    .replace(
+      /\s+(official\s+video|video\s+song|lyrical\s+video|full\s+video\s+song|full\s+song|official\s+audio|audio\s+song|music\s+video)$/i,
+      '',
+    )
+    .replace(/["'`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanMatchArtist(raw: string): string {
+  return raw
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(
+      /\s*(official|vevo|music|records|entertainment|audio|t-series|aditya\s+music|lahari\s+music|sony\s+music|saregama|zee\s+music).*$/i,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function scoreStreamCandidate(
+  candidate: Track,
+  targetTitle: string,
+  targetArtist: string,
+  targetDurationSec: number,
+): number {
+  const cTitleClean = cleanMatchTitle(candidate.title).toLowerCase();
+  const tTitleClean = cleanMatchTitle(targetTitle).toLowerCase();
+  const cArtistClean = cleanMatchArtist(candidate.artist).toLowerCase();
+  const tArtistClean = cleanMatchArtist(targetArtist).toLowerCase();
+
+  let score = 0;
+
+  // Title similarity
+  if (tTitleClean && cTitleClean === tTitleClean) {
+    score += 55;
+  } else if (
+    tTitleClean.length >= 3 &&
+    (cTitleClean.startsWith(tTitleClean) || tTitleClean.startsWith(cTitleClean))
+  ) {
+    score += 38;
+  } else if (
+    tTitleClean.length >= 3 &&
+    (cTitleClean.includes(tTitleClean) || tTitleClean.includes(cTitleClean))
+  ) {
+    score += 28;
+  }
+
+  const tTokens = tokenizeNormalized(tTitleClean);
+  const cTokens = tokenizeNormalized(cTitleClean);
+  if (tTokens.length && cTokens.length) {
+    const cSet = new Set(cTokens);
+    const hits = tTokens.filter((tok) => cSet.has(tok)).length;
+    score += Math.round((hits / Math.max(tTokens.length, cTokens.length)) * 32);
+    // Strong penalty if zero title words overlap
+    if (hits === 0) score -= 35;
+  }
+
+  // Artist similarity
+  if (tArtistClean && cArtistClean) {
+    if (cArtistClean.includes(tArtistClean) || tArtistClean.includes(cArtistClean)) {
+      score += 24;
+    } else {
+      const taTokens = tokenizeNormalized(tArtistClean);
+      const caSet = new Set(tokenizeNormalized(cArtistClean));
+      const aHits = taTokens.filter((tok) => caSet.has(tok)).length;
+      if (aHits > 0) score += Math.min(20, aHits * 10);
+    }
+  }
+
+  // Duration similarity (prevents covers, shorts, 1-hour loops, wrong edits)
+  if (targetDurationSec > 30 && candidate.duration > 30) {
+    const diff = Math.abs(candidate.duration - targetDurationSec);
+    if (diff <= 5) score += 22;
+    else if (diff <= 12) score += 14;
+    else if (diff <= 25) score += 6;
+    else if (diff > 45) score -= 24;
+  }
+
+  // Penalize mismatched alternate version tags (remix, slowed, karaoke, etc.)
+  const targetLower = targetTitle.toLowerCase();
+  const candLower = `${candidate.title} ${candidate.album}`.toLowerCase();
+  for (const tag of NOISE_VERSION_TAGS) {
+    const inTarget = targetLower.includes(tag);
+    const inCand = candLower.includes(tag);
+    if (inCand && !inTarget) score -= 18;
+  }
+
+  return score;
 }
 
 function decodeHtml(str: string): string {
@@ -98,7 +278,7 @@ export async function searchGaana(query: string, limit = 8): Promise<Track[]> {
   }));
 }
 
-export async function searchYouTubeMusic(query: string, limit = 8): Promise<Track[]> {
+export async function searchYouTubeMusic(query: string, limit = 12): Promise<Track[]> {
   const key = env.YOUTUBE_API_KEY;
   if (!key) return [];
   // Strict music-only search: type=video & videoCategoryId=10
@@ -106,11 +286,11 @@ export async function searchYouTubeMusic(query: string, limit = 8): Promise<Trac
     part: 'snippet',
     type: 'video',
     videoCategoryId: '10',
-    maxResults: String(limit),
+    maxResults: String(Math.min(25, Math.max(1, limit))),
     q: query,
     key,
   });
-  const res = await safeFetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`);
+  const res = await safeFetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`, {}, 6000, 1);
   if (!res.ok) throw new Error(`YouTube HTTP ${res.status}`);
   const data = (await res.json()) as {
     items?: Array<{
@@ -118,27 +298,71 @@ export async function searchYouTubeMusic(query: string, limit = 8): Promise<Trac
       snippet?: {
         title?: string;
         channelTitle?: string;
-        thumbnails?: { high?: { url?: string }; medium?: { url?: string } };
+        publishedAt?: string;
+        thumbnails?: {
+          maxres?: { url?: string };
+          high?: { url?: string };
+          medium?: { url?: string };
+        };
       };
     }>;
   };
-  return (data.items ?? [])
-    .filter((i) => i.id?.videoId)
-    .map((i) => {
-      const videoId = i.id!.videoId!;
-      return {
-        id: `yt-${videoId}`,
-        sourceId: videoId,
-        source: 'youtube',
-        title: decodeHtml(i.snippet?.title ?? 'YouTube Track'),
-        artist: decodeHtml(i.snippet?.channelTitle ?? 'YouTube Music'),
-        album: 'YouTube Music',
-        duration: 210,
-        artworkUrl:
-          i.snippet?.thumbnails?.high?.url ?? i.snippet?.thumbnails?.medium?.url ?? '',
-        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
-      };
-    });
+  const validItems = (data.items ?? []).filter((i) => Boolean(i.id?.videoId));
+  const ids = validItems.map((i) => i.id!.videoId!).slice(0, 25);
+
+  // Batch fetch exact ISO 8601 durations so stream resolution matches the exact song
+  const durationMap = new Map<string, number>();
+  if (ids.length) {
+    try {
+      const detailsParams = new URLSearchParams({
+        part: 'contentDetails',
+        id: ids.join(','),
+        key,
+      });
+      const detailsRes = await safeFetch(
+        `https://www.googleapis.com/youtube/v3/videos?${detailsParams.toString()}`,
+        {},
+        4500,
+        1,
+      );
+      if (detailsRes.ok) {
+        const detailsJson = (await detailsRes.json()) as {
+          items?: Array<{ id?: string; contentDetails?: { duration?: string } }>;
+        };
+        for (const item of detailsJson.items ?? []) {
+          if (item.id && item.contentDetails?.duration) {
+            durationMap.set(item.id, parseIsoDuration(item.contentDetails.duration));
+          }
+        }
+      }
+    } catch {
+      // Continue with fallback duration if contentDetails fails
+    }
+  }
+
+  return validItems.map((i) => {
+    const videoId = i.id!.videoId!;
+    const rawTitle = decodeHtml(i.snippet?.title ?? 'YouTube Track');
+    const rawChannel = decodeHtml(i.snippet?.channelTitle ?? 'YouTube Music');
+    const publishedYear = i.snippet?.publishedAt ? Number(i.snippet.publishedAt.slice(0, 4)) : undefined;
+    const duration = durationMap.get(videoId) || 0;
+    return {
+      id: `yt-${videoId}`,
+      sourceId: videoId,
+      source: 'youtube',
+      title: rawTitle,
+      artist: rawChannel.replace(/\s*-\s*Topic$/i, '').trim() || 'YouTube Music',
+      album: 'YouTube Music',
+      duration,
+      year: publishedYear && Number.isFinite(publishedYear) ? publishedYear : undefined,
+      artworkUrl:
+        i.snippet?.thumbnails?.maxres?.url ??
+        i.snippet?.thumbnails?.high?.url ??
+        i.snippet?.thumbnails?.medium?.url ??
+        '',
+      externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+    };
+  });
 }
 
 let spotifyTokenCache: { token: string; expiresAt: number } | null = null;
@@ -400,38 +624,51 @@ export async function buildRadioQueue(
 ): Promise<{ tracks: Track[]; sourcesUsed: string[] }> {
   const sourcesUsed: string[] = [];
   const candidates: Track[] = [];
-  const primaryArtist = seedArtist.split(',')[0].trim() || seedArtist;
-  const seedKey = `${seedTitle.toLowerCase().replace(/[^a-z0-9]/g, '')}::${primaryArtist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const primaryArtist = cleanMatchArtist(seedArtist.split(',')[0].trim() || seedArtist);
+  const cleanedSeedTitle = cleanMatchTitle(seedTitle);
+  const seedKey = `${cleanedSeedTitle.toLowerCase().replace(/[^a-z0-9]/g, '')}::${primaryArtist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
-  const [similarNames, artistHits, broaderHits] = await Promise.allSettled([
-    fetchLastFmSimilar(seedTitle, primaryArtist, 8),
-    primaryArtist ? searchJioSaavn(`${primaryArtist} hits`, 10) : Promise.resolve([]),
-    searchJioSaavn(`${primaryArtist} telugu melody`, 8),
+  const [similarNames, ytArtistHits, ytMixHits] = await Promise.allSettled([
+    fetchLastFmSimilar(cleanedSeedTitle || seedTitle, primaryArtist, 6),
+    primaryArtist ? searchYouTubeMusic(`${primaryArtist} hits songs`, 10) : Promise.resolve([]),
+    searchYouTubeMusic(`${cleanedSeedTitle || primaryArtist} similar song`, 8),
   ]);
 
-  if (similarNames.status === 'fulfilled' && similarNames.value.length) {
+  if (ytArtistHits.status === 'fulfilled' && ytArtistHits.value.length) {
+    sourcesUsed.push('youtube-artist');
+    candidates.push(...ytArtistHits.value);
+  }
+  if (ytMixHits.status === 'fulfilled' && ytMixHits.value.length) {
+    sourcesUsed.push('youtube-mix');
+    candidates.push(...ytMixHits.value);
+  }
+
+  if (similarNames.status === 'fulfilled' && similarNames.value.length && candidates.length < limit) {
     sourcesUsed.push('lastfm');
     const resolved = await Promise.allSettled(
-      similarNames.value.slice(0, 6).map((q) => searchJioSaavn(q, 2)),
+      similarNames.value.slice(0, 4).map((q) => searchYouTubeMusic(q, 2)),
     );
     for (const r of resolved) {
       if (r.status === 'fulfilled') candidates.push(...r.value);
     }
   }
 
-  if (artistHits.status === 'fulfilled' && artistHits.value.length) {
-    sourcesUsed.push('jiosaavn-artist');
-    candidates.push(...artistHits.value);
-  }
-
-  if (broaderHits.status === 'fulfilled' && broaderHits.value.length) {
-    sourcesUsed.push('jiosaavn-broad');
-    candidates.push(...broaderHits.value);
+  // Fallback to JioSaavn only if YouTube returned no candidates (e.g. quota/missing key)
+  if (candidates.length === 0) {
+    try {
+      const fallbackJio = await searchJioSaavn(primaryArtist ? `${primaryArtist} hits` : cleanedSeedTitle, 10);
+      if (fallbackJio.length) {
+        sourcesUsed.push('jiosaavn-fallback');
+        candidates.push(...fallbackJio);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   const deduped = deduplicateTracks(candidates).filter((t) => {
     if (t.id === seedId) return false;
-    const tKey = `${t.title.toLowerCase().replace(/[^a-z0-9]/g, '')}::${t.artist.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    const tKey = `${cleanMatchTitle(t.title).toLowerCase().replace(/[^a-z0-9]/g, '')}::${cleanMatchArtist(t.artist.split(',')[0]).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     return tKey !== seedKey;
   });
 
