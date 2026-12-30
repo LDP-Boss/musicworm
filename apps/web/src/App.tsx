@@ -140,10 +140,10 @@ const DEFAULT_CROSSFADE: CrossfadeSettings = {
 const INITIAL_SERVICES: ConnectedService[] = [
   {
     id: 'youtube',
-    name: 'YouTube Music (Primary Source)',
+    name: 'JioSaavn (Primary Source)',
     connected: true,
     status: 'online',
-    note: 'Sole primary catalog for search, metadata, artwork & music recommendations (videoCategoryId=10)',
+    note: 'Primary playable catalog for search, album metadata, artwork & radio recommendations; YouTube is fallback only.',
   },
 ];
 
@@ -599,8 +599,9 @@ export default function App() {
   );
 
   const normalizeTrackKey = (t: Track) => {
-    const title = t.title.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const artist = t.artist.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalize = (value: string) => value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+    const title = normalize(t.title);
+    const artist = normalize(t.artist.split(',')[0]);
     return `${title}::${artist}`;
   };
 
