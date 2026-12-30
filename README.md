@@ -59,6 +59,23 @@ Create `services/api-router/.env` (Render) and `apps/web/.env` (Vercel) from `.e
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 
+### Supabase Persistent API Cache (`public.api_cache`)
+To cache YouTube search queries, home feed results, and recommendations across restarts and conserve YouTube API quota, run `supabase/migrations/20261230_api_cache.sql` in your Supabase SQL Editor:
+
+```sql
+create table if not exists public.api_cache (
+  cache_key text primary key,
+  payload jsonb not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create index if not exists idx_api_cache_expires_at on public.api_cache (expires_at);
+alter table public.api_cache enable row level security;
+```
+
+Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on Render (`services/api-router`). The router checks L1 in-memory cache first, then L2 Supabase `api_cache`, and falls back seamlessly if unconfigured.
+
 ### Frontend (`apps/web`)
 - `VITE_API_BASE_URL` (e.g. `https://musicworm.onrender.com`)
 - `VITE_SUPABASE_URL`

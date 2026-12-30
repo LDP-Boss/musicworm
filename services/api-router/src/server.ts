@@ -14,6 +14,15 @@ import {
   searchJioSaavn,
   searchYouTubeMusic,
 } from './providers.js';
+import {
+  getSupabaseCache,
+  isSupabaseCacheEnabled,
+  pruneExpiredSupabaseCache,
+  setSupabaseCache,
+} from './supabaseCache.js';
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 const app = new Hono();
 const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
@@ -52,6 +61,7 @@ app.get('/health', (c) => {
     service: 'music-worm-api-router',
     version: '1.0.0',
     cacheEntries: cache.size,
+    supabaseCache: { configured: isSupabaseCacheEnabled(), table: 'public.api_cache' },
     providers: {
       jiosaavn: { configured: true, base: process.env.JIOSAAVN_API_BASE || 'https://saavn.dev/api' },
       gaana: { configured: Boolean(process.env.GAANA_API_BASE) },
@@ -79,6 +89,16 @@ app.get('/search', async (c) => {
     c.header('X-Cache', 'HIT');
     c.header('X-Latency-Ms', String(Date.now() - start));
     return c.json({ ...cached, cached: true, latencyMs: Date.now() - start });
+  }
+
+  if (q) {
+    const dbCached = await getSupabaseCache<SearchResponse>(cacheKey);
+    if (dbCached && Array.isArray(dbCached.results) && dbCached.results.length > 0) {
+      cache.set(cacheKey, dbCached, 10 * 60 * 1000);
+      c.header('X-Cache', 'HIT-SUPABASE');
+      c.header('X-Latency-Ms', String(Date.now() - start));
+      return c.json({ ...dbCached, cached: true, latencyMs: Date.now() - start });
+    }
   }
 
   const warnings: string[] = [];
@@ -126,7 +146,13 @@ app.get('/search', async (c) => {
     latencyMs: Date.now() - start,
   };
 
-  cache.set(cacheKey, payload, 180_000);
+  if (results.length > 0) {
+    cache.set(cacheKey, payload, 10 * 60 * 1000);
+    // Persist real YouTube results in Supabase for 24h to conserve YouTube API quota
+    if (sources.youtube > 0) {
+      void setSupabaseCache(cacheKey, payload, DAY_MS);
+    }
+  }
   c.header('X-Cache', 'MISS');
   c.header('X-Latency-Ms', String(Date.now() - start));
   return c.json(payload);
@@ -142,10 +168,17 @@ app.get('/youtube-music', async (c) => {
     c.header('X-Cache', 'HIT');
     return c.json({ query: q, videoCategoryId: '10', results: cached, cached: true });
   }
+  const dbCached = await getSupabaseCache<Track[]>(cacheKey);
+  if (Array.isArray(dbCached) && dbCached.length > 0) {
+    cache.set(cacheKey, dbCached, 10 * 60 * 1000);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ query: q, videoCategoryId: '10', results: dbCached, cached: true });
+  }
   try {
     const results = await searchYouTubeMusic(q, limit);
     if (results.length) {
-      cache.set(cacheKey, results, 180_000);
+      cache.set(cacheKey, results, 10 * 60 * 1000);
+      void setSupabaseCache(cacheKey, results, DAY_MS);
       c.header('X-Cache', 'MISS');
       return c.json({ query: q, videoCategoryId: '10', results, cached: false });
     }
@@ -190,6 +223,12 @@ app.get('/stream', async (c) => {
   if (cachedStream) {
     c.header('X-Cache', 'HIT');
     return c.json(cachedStream);
+  }
+  const dbCachedStream = await getSupabaseCache<Record<string, unknown>>(streamCacheKey);
+  if (dbCachedStream && dbCachedStream.streamUrl) {
+    cache.set(streamCacheKey, dbCachedStream, 30 * 60 * 1000);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json(dbCachedStream);
   }
 
   // YouTube Data API v3 only returns metadata; resolve strictly matched playable stream
@@ -237,6 +276,7 @@ app.get('/stream', async (c) => {
         acceptRanges: true,
       };
       cache.set(streamCacheKey, resolvedPayload, 30 * 60 * 1000);
+      void setSupabaseCache(streamCacheKey, resolvedPayload, 6 * HOUR_MS);
       c.header('X-Cache', 'MISS');
       return c.json(resolvedPayload);
     }
@@ -354,6 +394,12 @@ app.get('/radio', async (c) => {
     c.header('X-Cache', 'HIT');
     return c.json({ ...cached, cached: true });
   }
+  const dbCached = await getSupabaseCache<RadioResponse>(cacheKey);
+  if (dbCached && Array.isArray(dbCached.tracks) && dbCached.tracks.length > 0) {
+    cache.set(cacheKey, dbCached, 10 * 60 * 1000);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ ...dbCached, cached: true });
+  }
 
   const { tracks, sourcesUsed } = await buildRadioQueue(seedTitle, seedArtist, seedId, limit);
   const payload: RadioResponse = {
@@ -363,7 +409,10 @@ app.get('/radio', async (c) => {
     sourcesUsed,
     cached: false,
   };
-  cache.set(cacheKey, payload, 180_000);
+  if (tracks.length > 0) {
+    cache.set(cacheKey, payload, 10 * 60 * 1000);
+    void setSupabaseCache(cacheKey, payload, 12 * HOUR_MS);
+  }
   c.header('X-Cache', 'MISS');
   return c.json(payload);
 });
@@ -652,6 +701,12 @@ app.notFound((c) => {
 });
 
 const port = Number(process.env.PORT || 8787);
+if (isSupabaseCacheEnabled()) {
+  const pruneTimer = setInterval(() => void pruneExpiredSupabaseCache(), 6 * HOUR_MS);
+  pruneTimer.unref?.();
+}
 serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`opplayer api-router listening on http://localhost:${info.port}`);
+  console.log(
+    `opplayer api-router listening on http://localhost:${info.port} (supabaseCache=${isSupabaseCacheEnabled() ? 'on' : 'off'})`,
+  );
 });

@@ -123,3 +123,14 @@ create policy "Authenticated users send room messages" on public.room_messages
 -- Realtime publications
 alter publication supabase_realtime add table public.rooms;
 alter publication supabase_realtime add table public.room_messages;
+
+-- Persistent API cache for YouTube searches, home feeds, and recommendations
+create table if not exists public.api_cache (
+  cache_key text primary key,
+  payload jsonb not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create index if not exists idx_api_cache_expires_at on public.api_cache (expires_at);
+alter table public.api_cache enable row level security;
