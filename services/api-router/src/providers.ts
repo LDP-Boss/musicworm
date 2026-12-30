@@ -687,60 +687,40 @@ export async function buildRadioQueue(
   const candidates: Track[] = [];
   const primaryArtist = cleanMatchArtist(seedArtist.split(',')[0].trim() || seedArtist);
   const cleanedSeedTitle = cleanMatchTitle(seedTitle);
-  const seedKey = `${cleanedSeedTitle.toLowerCase().replace(/[^a-z0-9]/g, '')}::${primaryArtist.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const normalize = (value: string) =>
+    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+  const seedKey = normalize(cleanedSeedTitle) + '::' + normalize(primaryArtist);
 
-  const [similarNames, ytArtistHits, ytMixHits] = await Promise.allSettled([
-    fetchLastFmSimilar(cleanedSeedTitle || seedTitle, primaryArtist, 6),
-    primaryArtist ? searchYouTubeMusic(`${primaryArtist} hits songs`, 10) : Promise.resolve([]),
-    searchYouTubeMusic(`${cleanedSeedTitle || primaryArtist} similar song`, 8),
+  // JioSaavn first: recommendations should have playable audio and real album metadata.
+  const [jioArtistHits, similarNames] = await Promise.allSettled([
+    primaryArtist ? searchJioSaavn(primaryArtist + ' songs', Math.min(20, limit * 2)) : Promise.resolve([]),
+    fetchLastFmSimilar(cleanedSeedTitle || seedTitle, primaryArtist, Math.min(12, limit + 4)),
   ]);
-
-  if (ytArtistHits.status === 'fulfilled' && ytArtistHits.value.length) {
-    sourcesUsed.push('youtube-artist');
-    candidates.push(...ytArtistHits.value);
-  }
-  if (ytMixHits.status === 'fulfilled' && ytMixHits.value.length) {
-    sourcesUsed.push('youtube-mix');
-    candidates.push(...ytMixHits.value);
+  if (jioArtistHits.status === 'fulfilled' && jioArtistHits.value.length) {
+    sourcesUsed.push('jiosaavn-radio');
+    candidates.push(...jioArtistHits.value);
   }
 
-  if (similarNames.status === 'fulfilled' && similarNames.value.length && candidates.length < limit) {
-    sourcesUsed.push('lastfm');
-    const resolved = await Promise.allSettled(
-      similarNames.value.slice(0, 4).map((q) => searchYouTubeMusic(q, 2)),
-    );
-    for (const r of resolved) {
-      if (r.status === 'fulfilled') candidates.push(...r.value);
-    }
+  // Resolve similar-song names through JioSaavn instead of repeating YouTube video search hits.
+  if (similarNames.status === 'fulfilled' && similarNames.value.length) {
+    const resolved = await Promise.allSettled(similarNames.value.slice(0, 6).map((q) => searchJioSaavn(q, 3)));
+    for (const result of resolved) if (result.status === 'fulfilled') candidates.push(...result.value);
+    if (resolved.some((result) => result.status === 'fulfilled' && result.value.length)) sourcesUsed.push('lastfm-jiosaavn');
   }
 
-  // Fallback to JioSaavn only if YouTube returned no candidates (e.g. quota/missing key)
+  // YouTube metadata is a last resort; do not pad with unrelated demo-catalog tracks.
   if (candidates.length === 0) {
     try {
-      const fallbackJio = await searchJioSaavn(primaryArtist ? `${primaryArtist} hits` : cleanedSeedTitle, 10);
-      if (fallbackJio.length) {
-        sourcesUsed.push('jiosaavn-fallback');
-        candidates.push(...fallbackJio);
-      }
-    } catch {
-      // ignore
-    }
+      const yt = await searchYouTubeMusic((cleanedSeedTitle || primaryArtist) + ' similar songs', limit * 2);
+      if (yt.length) { sourcesUsed.push('youtube-fallback'); candidates.push(...yt); }
+    } catch { /* no recommendation provider available */ }
   }
 
-  const deduped = deduplicateTracks(candidates).filter((t) => {
-    if (t.id === seedId) return false;
-    const tKey = `${cleanMatchTitle(t.title).toLowerCase().replace(/[^a-z0-9]/g, '')}::${cleanMatchArtist(t.artist.split(',')[0]).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    return tKey !== seedKey;
+  const deduped = deduplicateTracks(candidates).filter((track) => {
+    if (track.id === seedId) return false;
+    const title = normalize(cleanMatchTitle(track.title));
+    const artist = normalize(cleanMatchArtist(track.artist.split(',')[0]));
+    return Boolean(title) && (title + '::' + artist) !== seedKey;
   });
-
-  if (deduped.length < limit) {
-    sourcesUsed.push('catalog-radio');
-    const fallback = FALLBACK_CATALOG.filter((t) => t.id !== seedId);
-    return {
-      tracks: deduplicateTracks([...shuffleArray(deduped), ...shuffleArray(fallback)]).slice(0, limit),
-      sourcesUsed,
-    };
-  }
-
-  return { tracks: shuffleArray(deduped).slice(0, limit), sourcesUsed };
+  return { tracks: deduped.slice(0, limit), sourcesUsed };
 }
