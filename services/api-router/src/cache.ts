@@ -63,7 +63,7 @@ export function deduplicateTracks<T extends { id: string; title: string; artist:
   tracks: T[],
 ): T[] {
   const normalize = (value: string) =>
-    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
   const seenIds = new Set<string>();
   const seenKeys = new Set<string>();
   const out: T[] = [];
