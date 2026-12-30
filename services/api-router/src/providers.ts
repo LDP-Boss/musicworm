@@ -499,7 +499,68 @@ export async function fetchLyrics(
     // Fall through to Genius / demo lyrics
   }
 
-  // 2. Genius fallback (search metadata reference if token provided)
+  // 2. LRCLIB search fallback: exact /get lookups can miss alternate punctuation,
+  // featured-artist formatting, and regional catalog entries. Only accept a close
+  // title match so we never silently show another song's lyrics.
+  try {
+    const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${title} ${artist}`)}`;
+    const res = await safeFetch(searchUrl, {
+      headers: { 'User-Agent': 'opplayer/1.2.0 (https://opplayer.vercel.app)' },
+    });
+    if (res.ok) {
+      const matches = (await res.json()) as Array<{
+        trackName?: string;
+        artistName?: string;
+        duration?: number;
+        syncedLyrics?: string;
+        plainLyrics?: string;
+        instrumental?: boolean;
+      }>;
+      const normalize = (value: string) =>
+        value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+      const wantedTitle = normalize(title);
+      const wantedArtist = normalize(artist);
+      const ranked = matches
+        .filter((item) => item.trackName && (item.syncedLyrics || item.plainLyrics))
+        .map((item) => {
+          const candidateTitle = normalize(item.trackName || '');
+          const candidateArtist = normalize(item.artistName || '');
+          const titleExact = candidateTitle === wantedTitle;
+          const titleClose = wantedTitle.length > 4 &&
+            (candidateTitle.includes(wantedTitle) || wantedTitle.includes(candidateTitle));
+          const artistMatch = !wantedArtist || !candidateArtist ||
+            candidateArtist.includes(wantedArtist) || wantedArtist.includes(candidateArtist);
+          const durationMatch = !duration || !item.duration ||
+            Math.abs(item.duration - duration) <= 15;
+          return { item, score: (titleExact ? 5 : titleClose ? 2 : 0) +
+            (artistMatch ? 2 : 0) + (durationMatch ? 1 : 0) };
+        })
+        .filter((entry) => entry.score >= 7)
+        .sort((a, b) => b.score - a.score);
+      const match = ranked[0]?.item;
+      if (match?.syncedLyrics) {
+        return {
+          trackId, title, artist, source: 'lrclib', synced: true,
+          lines: parseLrc(match.syncedLyrics),
+          plainLyrics: match.plainLyrics,
+          instrumental: Boolean(match.instrumental),
+        };
+      }
+      if (match?.plainLyrics) {
+        return {
+          trackId, title, artist, source: 'lrclib', synced: false,
+          lines: match.plainLyrics.split(/\\r?\\n/).filter(Boolean)
+            .map((text, idx) => ({ time: idx * 6, text })),
+          plainLyrics: match.plainLyrics,
+          instrumental: Boolean(match.instrumental),
+        };
+      }
+    }
+  } catch {
+    // Continue to the optional Genius metadata fallback.
+  }
+
+  // 3. Genius fallback (search metadata reference if token provided)
   if (env.GENIUS_ACCESS_TOKEN) {
     try {
       const res = await safeFetch(
@@ -531,7 +592,7 @@ export async function fetchLyrics(
     }
   }
 
-  // 3. Built-in demo fallback lyrics
+  // 4. Built-in demo fallback lyrics
   const preset = trackId && FALLBACK_LYRICS[trackId];
   if (preset) {
     return {
