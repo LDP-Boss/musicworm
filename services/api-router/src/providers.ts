@@ -688,7 +688,7 @@ export async function buildRadioQueue(
   const primaryArtist = cleanMatchArtist(seedArtist.split(',')[0].trim() || seedArtist);
   const cleanedSeedTitle = cleanMatchTitle(seedTitle);
   const normalize = (value: string) =>
-    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]/gu, '');
+    value.toLocaleLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
   const seedKey = normalize(cleanedSeedTitle) + '::' + normalize(primaryArtist);
 
   // JioSaavn first: recommendations should have playable audio and real album metadata.
