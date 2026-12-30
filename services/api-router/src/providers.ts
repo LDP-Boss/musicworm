@@ -528,7 +528,7 @@ export async function fetchLyrics(
           const titleExact = candidateTitle === wantedTitle;
           const titleClose = wantedTitle.length > 4 &&
             (candidateTitle.includes(wantedTitle) || wantedTitle.includes(candidateTitle));
-          const artistMatch = !wantedArtist || !candidateArtist ||
+          const artistMatch = !wantedArtist || wantedArtist === 'unknownartist' || !candidateArtist ||
             candidateArtist.includes(wantedArtist) || wantedArtist.includes(candidateArtist);
           const durationMatch = !duration || !item.duration ||
             Math.abs(item.duration - duration) <= 15;
