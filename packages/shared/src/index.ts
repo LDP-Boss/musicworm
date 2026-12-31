@@ -150,6 +150,7 @@ export type CardViewMode = 'grid' | 'stack' | 'list';
 export type PlayerStyle =
   | 'classic-glow'
   | 'spinning-vinyl'
+  | 'stack'
   | 'lyric-focus'
   | 'minimal-card'
   | 'immersive-full-bleed';

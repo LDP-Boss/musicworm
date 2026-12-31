@@ -8,6 +8,7 @@ import {
   buildRadioQueue,
   cleanMatchArtist,
   cleanMatchTitle,
+  fetchJioSaavnSongById,
   fetchLyrics,
   isRecommendationQuery,
   lookupMusicBrainz,
@@ -233,8 +234,9 @@ app.get('/youtube-music', async (c) => {
   });
 });
 
-// Stream URL resolver — ensures CORS-safe audio compatible with crossOrigin="anonymous"
-// Resolves YouTube tracks to the EXACT matching audio stream using strict title + artist + duration scoring.
+// Stream URL resolver — strict single-source-of-truth per track
+// - JioSaavn tracks resolve ONLY by exact JioSaavn track ID (never cross-search YouTube)
+// - YouTube tracks cache & look up by videoId first, then strict title + artist + duration match
 app.get('/stream', async (c) => {
   const trackId = c.req.query('id') || '';
   const rawUrl = c.req.query('url') || '';
@@ -246,13 +248,57 @@ app.get('/stream', async (c) => {
   if (rawUrl) {
     return c.json({
       trackId,
+      source: source || 'direct',
       streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(rawUrl)}`,
       corsMode: 'anonymous',
       acceptRanges: true,
     });
   }
 
-  const streamCacheKey = `stream:${trackId}:${title.toLowerCase()}:${artist.toLowerCase()}:${Math.round(targetDuration)}`;
+  // 1. JioSaavn exact track ID lookup (never falls through to YouTube)
+  if (source === 'jiosaavn' || trackId.startsWith('jio-')) {
+    const jioCacheKey = `stream:jio:${trackId.replace(/^jio-/, '')}`;
+    const cachedJio = cache.get<Record<string, unknown>>(jioCacheKey);
+    if (cachedJio) {
+      c.header('X-Cache', 'HIT');
+      return c.json(cachedJio);
+    }
+    const exact = await fetchJioSaavnSongById(trackId);
+    if (exact?.streamUrl) {
+      const payload = {
+        trackId: exact.id,
+        source: 'jiosaavn',
+        resolvedSource: 'jiosaavn',
+        resolvedTitle: exact.title,
+        resolvedArtist: exact.artist,
+        duration: exact.duration,
+        streamUrl: exact.streamUrl,
+        corsMode: 'anonymous',
+        acceptRanges: true,
+      };
+      cache.set(jioCacheKey, payload, 30 * MINUTE_MS);
+      void setSupabaseCache(jioCacheKey, payload, 6 * HOUR_MS);
+      c.header('X-Cache', 'MISS');
+      return c.json(payload);
+    }
+    return c.json(
+      {
+        error: 'JioSaavn exact track stream unavailable',
+        reason: `No playable audio URL returned for JioSaavn ID ${trackId}`,
+        trackId,
+        source: 'jiosaavn',
+        streamUrl: null,
+      },
+      404,
+    );
+  }
+
+  // 2. YouTube resolution: check videoId-keyed cache FIRST, then strict title + artist + duration match
+  const ytVideoId = trackId.replace(/^yt-/, '');
+  const streamCacheKey = ytVideoId
+    ? `stream:yt:${ytVideoId}`
+    : `stream:${title.toLowerCase()}:${artist.toLowerCase()}:${Math.round(targetDuration)}`;
+
   const cachedStream = cache.get<Record<string, unknown>>(streamCacheKey);
   if (cachedStream) {
     c.header('X-Cache', 'HIT');
@@ -260,12 +306,11 @@ app.get('/stream', async (c) => {
   }
   const dbCachedStream = await getSupabaseCache<Record<string, unknown>>(streamCacheKey);
   if (dbCachedStream && dbCachedStream.streamUrl) {
-    cache.set(streamCacheKey, dbCachedStream, 30 * 60 * 1000);
+    cache.set(streamCacheKey, dbCachedStream, 30 * MINUTE_MS);
     c.header('X-Cache', 'HIT-SUPABASE');
     return c.json(dbCachedStream);
   }
 
-  // YouTube Data API v3 only returns metadata; resolve strictly matched playable stream
   if (title && (source === 'youtube' || trackId.startsWith('yt-') || !source)) {
     const cleanedTitle = cleanMatchTitle(title);
     const cleanedArtist = cleanMatchArtist(artist);
@@ -289,18 +334,17 @@ app.get('/stream', async (c) => {
             bestCandidate = cand;
           }
         }
-        // If we already found a very high-confidence match, return immediately (lower lag!)
         if (bestCandidate && bestScore >= 72) break;
       } catch {
         // try next cleaned query
       }
     }
 
-    // Strict confidence check so a wrong song is never returned
     const minConfidence = targetDuration > 30 ? 32 : 28;
     if (bestCandidate?.streamUrl && bestScore >= minConfidence) {
       const resolvedPayload = {
         trackId,
+        videoId: ytVideoId || undefined,
         resolvedFrom: source || 'youtube',
         resolvedSource: 'jiosaavn',
         resolvedTitle: bestCandidate.title,
@@ -311,7 +355,7 @@ app.get('/stream', async (c) => {
         corsMode: 'anonymous',
         acceptRanges: true,
       };
-      cache.set(streamCacheKey, resolvedPayload, 30 * 60 * 1000);
+      cache.set(streamCacheKey, resolvedPayload, 30 * MINUTE_MS);
       void setSupabaseCache(streamCacheKey, resolvedPayload, 6 * HOUR_MS);
       c.header('X-Cache', 'MISS');
       return c.json(resolvedPayload);
@@ -320,7 +364,11 @@ app.get('/stream', async (c) => {
     return c.json(
       {
         error: 'No exact playable audio match found',
+        reason: bestCandidate
+          ? `Best candidate "${bestCandidate.title}" scored ${bestScore} (min ${minConfidence})`
+          : `No playable audio match found for "${cleanedTitle}"`,
         trackId,
+        source: source || 'youtube',
         bestScore,
         streamUrl: null,
       },
@@ -328,7 +376,15 @@ app.get('/stream', async (c) => {
     );
   }
 
-  return c.json({ error: 'Track stream not found', trackId, streamUrl: null }, 404);
+  return c.json(
+    {
+      error: 'Track stream not found',
+      reason: 'Missing title or track source identifier',
+      trackId,
+      streamUrl: null,
+    },
+    404,
+  );
 });
 
 // Audio CORS proxy with Range request forwarding for Web Audio API beat analysis

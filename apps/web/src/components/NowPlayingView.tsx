@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Airplay,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
@@ -25,6 +24,7 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
+  SlidersHorizontal,
   Star,
   Volume1,
   Volume2,
@@ -149,11 +149,13 @@ export function NowPlayingView(props: Props) {
   const artScale = allowMotion && isPlaying ? 1 + Math.min(0.038, audioStats.bass * 0.042) : 1;
   const glowPrimary = palette?.primary || '#7dd3fc';
   const glowSecondary = palette?.secondary || '#6366f1';
+  const isImmersiveStyle = styleMode === 'immersive-full-bleed';
 
   const displayTitle = track ? cleanSongTitle(track.title) : '';
   const displayArtist = track ? cleanArtistLabel(track.artist) : '';
 
   const useNeonProgress =
+    styleMode === 'stack' ||
     styleMode === 'immersive-full-bleed' ||
     styleMode === 'spinning-vinyl' ||
     styleMode === 'minimal-card' ||
@@ -264,8 +266,8 @@ export function NowPlayingView(props: Props) {
   };
 
   const renderArtworkStage = () => {
-    // 1. STACK PLAYER (3D Depth + Semi-Transparent Immersive + Smooth Pointer Drag/Swipe)
-    if (styleMode === 'immersive-full-bleed') {
+    // 1. STACK PLAYER & IMMERSIVE (3D Depth + Swipe Left/Right to Change Song)
+    if (styleMode === 'stack' || styleMode === 'immersive-full-bleed') {
       const topTransform =
         exitDir === 'left'
           ? 'translate3d(-128%, -12px, 0) rotate(-14deg) scale(0.92)'
@@ -315,27 +317,71 @@ export function NowPlayingView(props: Props) {
       );
     }
 
-    // 2. SPINNING VINYL (Smooth CSS disc rotating ONLY while isPlaying === true; pauses in place)
+    // 2. SPINNING VINYL + 3D DEPTH STACK & SWIPE GESTURES (Spins only while playing, pauses in place)
     if (styleMode === 'spinning-vinyl') {
+      const topTransform =
+        exitDir === 'left'
+          ? 'translate3d(-128%, -10px, 0) rotate(-18deg) scale(0.9)'
+          : exitDir === 'right'
+            ? 'translate3d(128%, -10px, 0) rotate(18deg) scale(0.9)'
+            : `translate3d(${dragX}px, ${Math.abs(dragX) * -0.04}px, 0) rotate(${(dragX * 0.05).toFixed(2)}deg) scale(${artScale.toFixed(4)})`;
+
       return (
-        <div className="fp-vinyl-stage" key={track.id}>
-          {!liteMode && (
+        <div className="fp-vinyl-stage fp-vinyl-stack-stage">
+          {upcomingStack.map(({ offset, track: st }) => (
             <div
-              className="fp-vinyl-glow"
+              key={`${st.id}-vbg-${offset}`}
+              className="fp-vinyl-back-card"
               style={{
-                background: `radial-gradient(circle, ${glowPrimary}66 0%, transparent 66%)`,
-                transform: `scale(${(1 + (allowMotion && isPlaying ? audioStats.bass * 0.18 : 0)).toFixed(3)})`,
+                zIndex: 10 - offset,
+                transform: `translate3d(${offset * 18}px, ${offset * 12}px, 0) scale(${(1 - offset * 0.09).toFixed(3)})`,
+                opacity: Math.max(0.22, 0.65 - offset * 0.16),
+                filter: liteMode ? 'none' : `blur(${offset * 1.6}px)`,
               }}
-            />
-          )}
+            >
+              <div className="fp-vinyl-grooves" />
+              <img src={st.artworkUrl} alt="" className="fp-vinyl-label" draggable={false} />
+              <div className="fp-vinyl-spindle" />
+            </div>
+          ))}
+
           <div
-            className="fp-vinyl-disc"
-            style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
+            className={`fp-vinyl-swipe-front ${isDraggingCard ? 'dragging' : ''}`}
+            style={{
+              zIndex: 20,
+              transform: topTransform,
+              opacity: exitDir ? 0.14 : 1,
+            }}
+            onPointerDown={handleCardPointerDown}
+            onPointerMove={handleCardPointerMove}
+            onPointerUp={handleCardPointerUp}
+            onPointerCancel={handleCardPointerUp}
           >
-            <div className="fp-vinyl-grooves" />
-            <img src={track.artworkUrl} alt={displayTitle} className="fp-vinyl-label" draggable={false} />
-            <div className="fp-vinyl-spindle" />
+            {!liteMode && (
+              <div
+                className="fp-vinyl-glow"
+                style={{
+                  background: `radial-gradient(circle, ${glowPrimary}44 0%, transparent 66%)`,
+                  transform: `scale(${(1 + (allowMotion && isPlaying ? audioStats.bass * 0.16 : 0)).toFixed(3)})`,
+                }}
+              />
+            )}
+            <div
+              key={track.id}
+              className="fp-vinyl-disc"
+              style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
+            >
+              <div className="fp-vinyl-grooves" />
+              <img src={track.artworkUrl} alt={displayTitle} className="fp-vinyl-label" draggable={false} />
+              <div className="fp-vinyl-spindle" />
+            </div>
+            {Math.abs(dragX) > 22 && (
+              <span className={`fp-swipe-badge ${dragX < 0 ? 'next' : 'prev'}`}>
+                {dragX < 0 ? 'Next →' : '← Previous'}
+              </span>
+            )}
           </div>
+          <span className="fp-stack-hint">Swipe disc left/right to change song</span>
         </div>
       );
     }
@@ -420,34 +466,42 @@ export function NowPlayingView(props: Props) {
 
   return (
     <section
-      className={`fp-single-screen style-${styleMode} ${liteMode ? 'is-lite' : ''}`}
+      className={`fp-single-screen style-${styleMode} ${isImmersiveStyle ? 'is-immersive' : 'is-transparent'} ${liteMode ? 'is-lite' : ''}`}
       style={{
         ['--fp-c1' as string]: glowPrimary,
         ['--fp-c2' as string]: glowSecondary,
       }}
       aria-label="Fullscreen Player"
     >
-      {/* Smooth Album-Synced Ambient Backdrop (visible through semi-transparent Stack & all styles) */}
-      <div
-        className="fp-ambient-backdrop"
-        style={{
-          backgroundImage: liteMode
-            ? `linear-gradient(160deg, ${glowPrimary}22 0%, #090b12 65%)`
-            : `radial-gradient(circle at 24% 22%, ${glowPrimary}aa 0%, transparent 56%), radial-gradient(circle at 76% 78%, ${glowSecondary}99 0%, transparent 60%), url(${track.artworkUrl})`,
-          transform:
-            allowMotion && isPlaying
-              ? `translateZ(0) scale(${(1.12 + audioStats.bass * 0.055).toFixed(4)})`
-              : 'translateZ(0) scale(1.08)',
-        }}
-      />
-      <div
-        className="fp-bg-scrim"
-        style={
-          styleMode === 'immersive-full-bleed' && !liteMode
-            ? { background: 'linear-gradient(180deg, rgba(6,9,18,0.28) 0%, rgba(6,9,18,0.46) 55%, rgba(6,9,18,0.76) 100%)' }
-            : undefined
-        }
-      />
+      {/* Heavy accent-tinted dynamic album backdrop ONLY in Immersive mode.
+          Classic, Spinning Vinyl, Stack, Minimal Card & Lyric Focus stay clean transparent frosted glass
+          so the user's wallpaper or theme surface shows cleanly through. */}
+      {isImmersiveStyle ? (
+        <>
+          <div
+            className="fp-ambient-backdrop"
+            style={{
+              backgroundImage: liteMode
+                ? `linear-gradient(160deg, ${glowPrimary}22 0%, #090b12 65%)`
+                : `radial-gradient(circle at 24% 22%, ${glowPrimary}aa 0%, transparent 56%), radial-gradient(circle at 76% 78%, ${glowSecondary}99 0%, transparent 60%), url(${track.artworkUrl})`,
+              transform:
+                allowMotion && isPlaying
+                  ? `translateZ(0) scale(${(1.12 + audioStats.bass * 0.055).toFixed(4)})`
+                  : 'translateZ(0) scale(1.08)',
+            }}
+          />
+          <div
+            className="fp-bg-scrim"
+            style={
+              !liteMode
+                ? { background: 'linear-gradient(180deg, rgba(6,9,18,0.28) 0%, rgba(6,9,18,0.46) 55%, rgba(6,9,18,0.76) 100%)' }
+                : undefined
+            }
+          />
+        </>
+      ) : (
+        <div className="fp-pure-glass-backdrop" aria-hidden="true" />
+      )}
 
       <div className="fp-inner">
         {/* TOP: Subtle Grabber Handle + "Playing from ..." */}
@@ -743,15 +797,15 @@ export function NowPlayingView(props: Props) {
             </button>
             <button
               type="button"
-              className={`fp-bottom-icon ${roomCode ? 'active' : ''}`}
+              className="fp-bottom-icon"
               onClick={() => {
                 hapticLight();
                 props.onOpenDevices();
               }}
-              aria-label="Audio Output and Room Devices"
-              title="Audio Output / Listen Together Room"
+              aria-label="Appearance & Settings"
+              title="Appearance & Settings"
             >
-              <Airplay size={20} />
+              <SlidersHorizontal size={20} />
               {roomCode && <span className="fp-dot-indicator" />}
             </button>
             <button

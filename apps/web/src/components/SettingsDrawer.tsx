@@ -128,9 +128,10 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
 ];
 
 const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
-  { id: 'classic-glow', name: 'Classic Glass', desc: 'Clean single-screen art carousel + pill progress' },
-  { id: 'immersive-full-bleed', name: 'Stack Player', desc: '3D semi-transparent swipe deck + neon bar' },
-  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Smooth rotating vinyl disc (pauses in place)' },
+  { id: 'classic-glow', name: 'Classic', desc: 'Transparent frosted glass + art carousel + pill bar' },
+  { id: 'stack', name: 'Stack', desc: '3D swipe card deck on transparent frosted glass + neon bar' },
+  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: '3D swipe vinyl stack on frosted glass (pauses in place)' },
+  { id: 'immersive-full-bleed', name: 'Immersive', desc: 'Accent-tinted dynamic album backdrop + 3D swipe' },
   { id: 'minimal-card', name: 'Minimal Card', desc: 'Compact centered card + sharp type + neon bar' },
   { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
 ];

@@ -1290,9 +1290,9 @@ export default function App() {
       <div className="mw-shell">
         <aside className="mw-sidebar" aria-label="Primary Navigation">
           <div className="brand-group">
-            <img src="/icon-192.png" alt="OP Player" className="brand-mark-img" />
+            <img src="/icon-192x192.png" alt="opplayer" className="brand-mark-img" />
             <div>
-              <div className="brand-title">OP Player</div>
+              <div className="brand-title">opplayer</div>
               <div className="brand-tagline">Your music. Your atmosphere.</div>
             </div>
           </div>
@@ -1348,8 +1348,8 @@ export default function App() {
         <div className={`mw-main-col ${isFullscreenPlayer || !currentTrack ? 'is-fullscreen' : ''}`}>
           <header className="mw-topbar">
             <div className="mobile-brand">
-              <img src="/icon-192.png" alt="OP Player" className="brand-mark-img" style={{ width: 32, height: 32 }} />
-              <div className="brand-title">OP Player</div>
+              <img src="/icon-192x192.png" alt="opplayer" className="brand-mark-img" style={{ width: 32, height: 32 }} />
+              <div className="brand-title">opplayer</div>
             </div>
 
             <div className="header-actions">
@@ -1590,7 +1590,7 @@ export default function App() {
                 }}
                 onOpenDevices={() => {
                   hapticLight();
-                  setSettingsTab('room');
+                  setSettingsTab('appearance');
                   setSettingsOpen(true);
                 }}
                 onMinimize={() => setActiveView('discover')}
@@ -1762,35 +1762,53 @@ export default function App() {
           </footer>
         )}
 
-        {/* MOBILE BOTTOM NAVIGATION BAR (4 essential tabs) */}
-        <nav className="mw-bottom-dock" aria-label="Mobile Navigation">
-          {MOBILE_NAV.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`dock-nav-btn ${activeView === item.id ? 'active' : ''}`}
-              onClick={() => {
-                hapticLight();
-                setActiveView(item.id);
-              }}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-          <button
-            type="button"
-            className={`dock-nav-btn ${settingsOpen ? 'active' : ''}`}
-            onClick={() => {
-              hapticLight();
-              setSettingsTab('appearance');
-              setSettingsOpen(true);
-            }}
-          >
-            <Settings size={19} />
-            <span>Settings</span>
-          </button>
-        </nav>
+        {/* MOBILE BOTTOM NAVIGATION BAR — iOS-style Sliding Active Pill Dock */}
+        {(() => {
+          const activeDockIdx = settingsOpen
+            ? 3
+            : activeView === 'discover'
+              ? 0
+              : activeView === 'search'
+                ? 1
+                : activeView === 'library'
+                  ? 2
+                  : 0;
+          return (
+            <nav className="mw-bottom-dock" aria-label="Mobile Navigation">
+              <span
+                className="dock-sliding-pill"
+                aria-hidden="true"
+                style={{ transform: `translate3d(${activeDockIdx * 100}%, 0, 0)` }}
+              />
+              {MOBILE_NAV.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`dock-nav-btn ${!settingsOpen && activeView === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    hapticLight();
+                    setActiveView(item.id);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`dock-nav-btn ${settingsOpen ? 'active' : ''}`}
+                onClick={() => {
+                  hapticLight();
+                  setSettingsTab('appearance');
+                  setSettingsOpen(true);
+                }}
+              >
+                <Settings size={19} />
+                <span>Settings</span>
+              </button>
+            </nav>
+          );
+        })()}
       </div>
 
       {/* Add-to-Playlist Popover */}

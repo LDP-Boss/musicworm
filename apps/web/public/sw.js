@@ -1,18 +1,19 @@
-const CACHE_NAME = 'opplayer-shell-v4';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'opplayer-shell-v5';
+const STATIC_ASSETS = ['/manifest.webmanifest', '/icon-192x192.png', '/icon-512x512.png', '/favicon-32x32.png'];
 
 self.addEventListener('install', (event) => {
-  // Do NOT call skipWaiting() here so active playback is never interrupted.
+  // Do NOT call skipWaiting() automatically so active playback is never interrupted.
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then((cache) => cache.addAll(STATIC_ASSETS))
       .catch(() => undefined),
   );
 });
 
 self.addEventListener('activate', (event) => {
-  // Only delete outdated opplayer app-shell caches. Never touch IndexedDB or localStorage.
+  // Only delete outdated opplayer app-shell caches.
+  // NEVER touch IndexedDB or localStorage (likes, playlists, downloads, progress, settings).
   event.waitUntil(
     caches
       .keys()
@@ -51,13 +52,44 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then(
-      (cached) =>
-        cached ||
-        fetch(request).catch(() =>
-          request.mode === 'navigate' ? caches.match('/index.html') : Response.error(),
-        ),
-    ),
-  );
+  // 1. NETWORK-FIRST for index.html / navigation requests so deploys always fetch the latest chunk manifest.
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/index.html')) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || Response.error())),
+    );
+    return;
+  }
+
+  // 2. CACHE-FIRST strictly for hashed immutable assets (/assets/*), icons, and fonts.
+  const isImmutableAsset =
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.ico') ||
+    url.pathname.endsWith('.svg') ||
+    url.pathname.endsWith('.woff2') ||
+    url.pathname.endsWith('.woff');
+
+  if (isImmutableAsset) {
+    event.respondWith(
+      caches.match(request).then(
+        (cached) =>
+          cached ||
+          fetch(request).then((response) => {
+            if (response && response.ok && response.status === 200) {
+              const copy = response.clone();
+              void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            }
+            return response;
+          }),
+      ),
+    );
+  }
 });

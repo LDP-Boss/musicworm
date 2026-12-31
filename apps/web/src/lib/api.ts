@@ -261,14 +261,19 @@ export function cleanArtistForLookup(raw: string): string {
 
 export async function resolveTrackStream(track: Track): Promise<Track> {
   const normalized = normalizeTrack(track);
-  if (normalized.source === 'local' || normalized.streamUrl) {
+  // Single source of truth: local files and JioSaavn tracks with a direct streamUrl
+  // ALWAYS play their exact bound streamUrl — never cross-search another provider.
+  if (normalized.source === 'local' || (normalized.source === 'jiosaavn' && normalized.streamUrl)) {
+    return normalized;
+  }
+  if (normalized.streamUrl) {
     return normalized;
   }
 
   const cleanedTitle = cleanTrackTitleForLookup(normalized.title);
   const cleanedArtist = cleanArtistForLookup(normalized.artist);
 
-  // Strictly ask backend /stream to match by title + artist + exact duration similarity
+  // Ask backend /stream using exact source + ID first, then title + artist + duration
   try {
     const params = new URLSearchParams({
       id: normalized.sourceId || normalized.id,
@@ -277,10 +282,11 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
       artist: cleanedArtist,
       duration: normalized.duration > 0 ? String(Math.round(normalized.duration)) : '0',
     });
-    const res = await fetchJsonWithLog<{ streamUrl?: string | null; duration?: number }>(
-      `/stream?${params.toString()}`,
-      { timeoutMs: 9500 },
-    );
+    const res = await fetchJsonWithLog<{
+      streamUrl?: string | null;
+      duration?: number;
+      reason?: string;
+    }>(`/stream?${params.toString()}`, { timeoutMs: 9500 });
     if (res.streamUrl) {
       return {
         ...normalized,
@@ -289,8 +295,18 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
         isDemoSynth: false,
       };
     }
-  } catch {
-    // Return track without wrong/stale streamUrl so caller skips cleanly instead of playing wrong song
+    console.warn('[opplayer] Stream unresolved:', {
+      trackId: normalized.id,
+      source: normalized.source,
+      reason: res.reason || 'No playable audio URL returned',
+    });
+  } catch (err) {
+    console.warn('[opplayer] Stream lookup failed:', {
+      trackId: normalized.id,
+      source: normalized.source,
+      title: normalized.title,
+      reason: err instanceof Error ? err.message : 'Request failed',
+    });
   }
 
   return normalized;

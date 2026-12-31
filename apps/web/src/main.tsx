@@ -4,6 +4,21 @@ import './styles/themes.css';
 import './styles/app.css';
 import App from './App';
 
+// Recover safely from stale JS/CSS chunk hashes after a new deployment (single controlled reload).
+// Never clears localStorage or IndexedDB.
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  const guardKey = 'opplayer_preload_reload_at';
+  try {
+    const lastReload = Number(sessionStorage.getItem(guardKey) || 0);
+    if (Date.now() - lastReload < 15_000) return;
+    sessionStorage.setItem(guardKey, String(Date.now()));
+  } catch {
+    // proceed safely
+  }
+  window.location.reload();
+});
+
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     void navigator.serviceWorker

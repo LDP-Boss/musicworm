@@ -328,6 +328,61 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
   return work;
 }
 
+export async function fetchJioSaavnSongById(songId: string): Promise<Track | null> {
+  const cleanId = songId.replace(/^jio-/, '').trim();
+  if (!cleanId) return null;
+  await enqueueJioSaavnSlot();
+  const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
+  try {
+    const res = await safeFetch(
+      `${base}/songs/${encodeURIComponent(cleanId)}`,
+      { headers: BROWSER_JIOSAAVN_HEADERS },
+      5500,
+      0,
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      data?: Array<{
+        id: string;
+        name: string;
+        album?: { name?: string };
+        duration?: number;
+        language?: string;
+        year?: string;
+        explicitContent?: boolean;
+        url?: string;
+        artists?: { primary?: Array<{ name: string }> };
+        image?: Array<{ quality?: string; url?: string }>;
+        downloadUrl?: Array<{ quality?: string; url?: string }>;
+      }>;
+    };
+    const item = data.data?.[0];
+    if (!item?.id) return null;
+    const img = item.image?.[item.image.length - 1]?.url ?? '';
+    const dl =
+      item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
+      item.downloadUrl?.[item.downloadUrl.length - 1]?.url;
+    return {
+      id: `jio-${item.id}`,
+      sourceId: item.id,
+      source: 'jiosaavn',
+      title: decodeHtml(item.name || 'Untitled'),
+      artist:
+        item.artists?.primary?.map((a) => decodeHtml(a.name)).join(', ') || 'Unknown Artist',
+      album: decodeHtml(item.album?.name || 'Single'),
+      duration: Number(item.duration ?? 0),
+      artworkUrl: img,
+      streamUrl: dl ? `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(dl)}` : undefined,
+      language: item.language,
+      year: item.year ? Number(item.year) : undefined,
+      explicit: item.explicitContent,
+      externalUrl: item.url,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function searchGaana(query: string, limit = 8): Promise<Track[]> {
   const base = env.GAANA_API_BASE;
   if (!base) return [];
