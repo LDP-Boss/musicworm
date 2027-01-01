@@ -174,16 +174,51 @@ export function loadListeningStats(profile?: UserProfile | null): ListeningStats
   };
 }
 
+// In-memory write batching so mobile flash storage & cellular/Wi-Fi radios can sleep
+const LOCAL_FLUSH_INTERVAL_MS = 30_000;
+const REMOTE_SYNC_DEBOUNCE_MS = 150_000; // 2.5 minutes
+
+let memStatsCache: ListeningStats | null = null;
+let lastLocalFlushMs = 0;
+let lastRemoteSyncMs = 0;
+let dirtyLocal = false;
+let dirtyRemote = false;
+
 export function saveListeningStats(stats: ListeningStats): void {
+  memStatsCache = stats;
+  dirtyLocal = true;
+  dirtyRemote = true;
+  lastLocalFlushMs = Date.now();
   try {
     localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+    dirtyLocal = false;
   } catch {
     // ignore storage errors
   }
 }
 
+export function flushListeningStats(forceRemoteSync = false): ListeningStats {
+  const stats = memStatsCache ?? loadListeningStats();
+  const now = Date.now();
+  if (dirtyLocal) {
+    lastLocalFlushMs = now;
+    try {
+      localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+      dirtyLocal = false;
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (dirtyRemote && (forceRemoteSync || now - lastRemoteSyncMs >= REMOTE_SYNC_DEBOUNCE_MS)) {
+    lastRemoteSyncMs = now;
+    dirtyRemote = false;
+    void syncAnalyticsToBackend(stats);
+  }
+  return stats;
+}
+
 export function recordListeningSeconds(deltaSeconds: number, track?: Track | null): ListeningStats {
-  const stats = loadListeningStats();
+  const stats = memStatsCache ?? loadListeningStats();
   const delta = Math.max(0, Math.round(deltaSeconds));
   const songPlayCounts = { ...stats.songPlayCounts };
 
@@ -209,13 +244,20 @@ export function recordListeningSeconds(deltaSeconds: number, track?: Track | nul
     songPlayCounts,
     last_active_at: new Date().toISOString(),
   };
-  saveListeningStats(next);
+  memStatsCache = next;
+  dirtyLocal = true;
+  dirtyRemote = true;
+
+  const now = Date.now();
+  if (now - lastLocalFlushMs >= LOCAL_FLUSH_INTERVAL_MS) {
+    return flushListeningStats(false);
+  }
   return next;
 }
 
 export function recordSongPlayCompleted(track: Track): ListeningStats {
   const profile = loadUserProfile();
-  const stats = loadListeningStats(profile);
+  const stats = memStatsCache ?? loadListeningStats(profile);
   const primaryArtist = cleanArtistLabel(track.artist.split(',')[0] || track.artist);
   const artistCounts = { ...stats.artist_counts };
   if (primaryArtist && primaryArtist !== 'Unknown Artist') {
@@ -260,6 +302,9 @@ export function recordSongPlayCompleted(track: Track): ListeningStats {
     last_active_at: new Date().toISOString(),
   };
   saveListeningStats(next);
+  // Song completion triggers a debounced sync (or immediate if >= 2.5m since last sync)
+  lastRemoteSyncMs = Date.now();
+  dirtyRemote = false;
   void syncAnalyticsToBackend(next);
   return next;
 }

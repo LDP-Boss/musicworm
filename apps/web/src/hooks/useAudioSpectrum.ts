@@ -15,7 +15,7 @@ const REST_SCALE = 0.12;
  *   or when `document.hidden` is true to save battery on mobile devices.
  * - Uses a subtle low-amplitude idle pulse during YouTube IFrame fallback playback.
  */
-export function useAudioSpectrum(isPlaying: boolean, barCount = 32) {
+export function useAudioSpectrum(isPlaying: boolean, barCount = 32, ecoMode = false) {
   const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const smoothRef = useRef<number[]>(new Array(barCount).fill(REST_SCALE));
   const dataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -32,6 +32,8 @@ export function useAudioSpectrum(isPlaying: boolean, barCount = 32) {
 
     let rafId: number | null = null;
     let disposed = false;
+    let lastFrameTs = 0;
+    const minFrameGapMs = ecoMode ? 42 : 0; // ~24 FPS in Eco / Lite / low-battery mode
 
     const applyBarScales = (values: number[]) => {
       const nodes = barRefs.current;
@@ -50,11 +52,17 @@ export function useAudioSpectrum(isPlaying: boolean, barCount = 32) {
       }
     };
 
-    const tick = () => {
+    const tick = (ts: number) => {
       if (disposed || document.hidden) {
         rafId = null;
         return;
       }
+
+      if (minFrameGapMs > 0 && ts - lastFrameTs < minFrameGapMs) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      lastFrameTs = ts;
 
       const smooth = smoothRef.current;
       const backend = audioEngine.getActiveBackend();
@@ -148,7 +156,7 @@ export function useAudioSpectrum(isPlaying: boolean, barCount = 32) {
       stopLoop();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [isPlaying, barCount]);
+  }, [isPlaying, barCount, ecoMode]);
 
   return { barRefs };
 }

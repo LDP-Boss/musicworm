@@ -3,6 +3,7 @@ import { useAudioSpectrum } from '../hooks/useAudioSpectrum';
 interface Props {
   bars?: number[];
   isPlaying: boolean;
+  ecoMode?: boolean;
 }
 
 const BAR_COUNT = 32;
@@ -13,8 +14,8 @@ const BAR_INDICES = Array.from({ length: BAR_COUNT }, (_, i) => i);
  * Driven directly by the shared Web Audio AnalyserNode (`transform: scaleY(...)`) with
  * zero per-frame React re-renders and automatic pause on hidden tabs or stopped playback.
  */
-export function MiniSpectrumCanvas({ isPlaying }: Props) {
-  const { barRefs } = useAudioSpectrum(isPlaying, BAR_COUNT);
+export function MiniSpectrumCanvas({ isPlaying, ecoMode = false }: Props) {
+  const { barRefs } = useAudioSpectrum(isPlaying, BAR_COUNT, ecoMode);
 
   return (
     <div

@@ -49,6 +49,7 @@ import { ProfileStatsModal } from './components/ProfileStatsCard';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { WelcomeModal } from './components/WelcomeModal';
 import {
+  flushListeningStats,
   formatListenTime,
   getDailyGreeting,
   type ListeningStats,
@@ -308,6 +309,7 @@ export default function App() {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
   const [listeningStats, setListeningStats] = useState<ListeningStats>(() => loadListeningStats());
+  const [lowBattery, setLowBattery] = useState(false);
   const [profileStatsOpen, setProfileStatsOpen] = useState(false);
   const [dailyGreeting, setDailyGreeting] = useState<string | null>(null);
   const completedSessionIdRef = useRef<string | null>(null);
@@ -354,6 +356,53 @@ export default function App() {
 
   const currentTrack: Track | null = queueIndex >= 0 ? queue[queueIndex] ?? null : null;
   const isFullscreenPlayer = activeView === 'now-playing';
+  const ecoMode = appearance.themeId === 'default' || lowBattery;
+
+  // Automatic Battery Saver / Eco detection via Battery Status API (safely guarded)
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener?: (type: string, listener: () => void) => void;
+        removeEventListener?: (type: string, listener: () => void) => void;
+      }>;
+    };
+    if (typeof nav?.getBattery !== 'function') return;
+    let disposed = false;
+    let batteryRef: {
+      level: number;
+      charging: boolean;
+      addEventListener?: (type: string, listener: () => void) => void;
+      removeEventListener?: (type: string, listener: () => void) => void;
+    } | null = null;
+
+    const updateBattery = () => {
+      if (disposed || !batteryRef) return;
+      setLowBattery(batteryRef.level <= 0.2 && !batteryRef.charging);
+    };
+
+    void nav
+      .getBattery()
+      .then((bat) => {
+        if (disposed) return;
+        batteryRef = bat;
+        updateBattery();
+        bat.addEventListener?.('levelchange', updateBattery);
+        bat.addEventListener?.('chargingchange', updateBattery);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      batteryRef?.removeEventListener?.('levelchange', updateBattery);
+      batteryRef?.removeEventListener?.('chargingchange', updateBattery);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-eco', ecoMode ? 'true' : 'false');
+  }, [ecoMode]);
 
   const syncFromCloud = useCallback(async (activeSession: AuthSession) => {
     const cloud = await pullCloudLibrary(activeSession);
@@ -458,15 +507,18 @@ export default function App() {
     };
   }, []);
 
-  // Save playback state immediately on beforeunload & visibilitychange (and periodically while playing)
+  // Save playback state & batched analytics immediately on beforeunload & visibilitychange
   useEffect(() => {
-    const flush = () => persistPlaybackState();
+    const flush = () => {
+      persistPlaybackState();
+      flushListeningStats(true);
+    };
     const onVisibility = () => {
       if (document.hidden) flush();
     };
     window.addEventListener('beforeunload', flush);
     document.addEventListener('visibilitychange', onVisibility);
-    const interval = isPlaying ? window.setInterval(flush, 2500) : null;
+    const interval = isPlaying ? window.setInterval(() => persistPlaybackState(), 5000) : null;
     return () => {
       window.removeEventListener('beforeunload', flush);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -970,6 +1022,7 @@ export default function App() {
       setIsPlaying(false);
       setIsLoading(false);
       persistPlaybackState(audioEngine.getCurrentTime());
+      flushListeningStats(false);
       broadcastRoomState(currentTrack, false, audioEngine.getCurrentTime());
     } else {
       const resumeAt = audioEngine.getCurrentTime() || currentTime || 0;
@@ -1213,12 +1266,37 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay, handleSeek, currentTime, volume, prevVolume, setVolumeAndSync, handleNext, handlePrev]);
 
+  // Battery-friendly audioStats + currentTime ticker:
+  // - Stops requestAnimationFrame completely when paused or tab is hidden.
+  // - Throttles React state updates (~40ms fullscreen, ~200ms progress time) to avoid 60fps app re-renders.
   useEffect(() => {
-    let raf = 0;
+    if (!isPlaying) return;
+
+    let raf: number | null = null;
     let lastTimeUpdate = 0;
+    let lastStatsUpdate = 0;
+    let disposed = false;
+    const statsGapMs = ecoMode ? 90 : isFullscreenPlayer ? 40 : 120;
+
+    const stopLoop = () => {
+      if (raf !== null) {
+        cancelAnimationFrame(raf);
+        raf = null;
+      }
+    };
+
     const tick = (ts: number) => {
-      setAudioStats(audioEngine.sampleFrequencies(appearance.vibration));
-      if (ts - lastTimeUpdate > 200) {
+      if (disposed || document.hidden) {
+        raf = null;
+        return;
+      }
+      if (ts - lastStatsUpdate >= statsGapMs) {
+        lastStatsUpdate = ts;
+        if (!ecoMode) {
+          setAudioStats(audioEngine.sampleFrequencies(appearance.vibration));
+        }
+      }
+      if (ts - lastTimeUpdate >= 250) {
         lastTimeUpdate = ts;
         if (audioEngine.getIsPlaying()) {
           setCurrentTime(audioEngine.getCurrentTime());
@@ -1226,9 +1304,26 @@ export default function App() {
       }
       raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [appearance.vibration]);
+
+    const startLoop = () => {
+      if (disposed || document.hidden || raf !== null) return;
+      raf = requestAnimationFrame(tick);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
+
+    return () => {
+      disposed = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isPlaying, appearance.vibration, ecoMode, isFullscreenPlayer]);
 
   useEffect(() => {
     if (!downloads.some((d) => d.status === 'downloading')) return;
@@ -1426,8 +1521,8 @@ export default function App() {
   if (isNotFound) {
     return (
       <>
-        <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
-        <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} />
+        <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} ecoMode={ecoMode} />
+        <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} ecoMode={ecoMode} />
         <NotFoundGlass onGoHome={() => (window.location.href = '/')} />
       </>
     );
@@ -1437,8 +1532,8 @@ export default function App() {
 
   return (
     <>
-      <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} />
-      <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} />
+      <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} ecoMode={ecoMode} />
+      <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} ecoMode={ecoMode} />
 
       <div className="mw-shell">
         <aside className="mw-sidebar" aria-label="Primary Navigation">
@@ -1735,8 +1830,8 @@ export default function App() {
                 autoplayRadio={autoplayRadio}
                 lyrics={lyrics}
                 lyricScale={appearance.lyricScale}
-                beatSyncEnabled={appearance.beatSync.enabled}
-                liteMode={appearance.themeId === 'default'}
+                beatSyncEnabled={appearance.beatSync.enabled && !ecoMode}
+                liteMode={ecoMode}
                 audioStats={audioStats}
                 palette={artworkPalette}
                 roomCode={roomCode}
@@ -1819,7 +1914,7 @@ export default function App() {
               }
             }}
           >
-            <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} />
+            <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} ecoMode={ecoMode} />
 
             <div className="mini-left">
               <img className="mini-thumb" src={currentTrack.artworkUrl} alt={cleanSongTitle(currentTrack.title)} />

@@ -7,6 +7,7 @@ interface Props {
   density: number; // 0.3..1.5
   isPlaying?: boolean;
   palette?: ArtworkPalette | null;
+  ecoMode?: boolean;
 }
 
 interface Particle {
@@ -38,7 +39,7 @@ function resolveAutoPreset(palette?: ArtworkPalette | null): ResolvedEffect {
   return 'soft-dots';
 }
 
-export function ParticleCanvas({ preset, density, isPlaying = true, palette }: Props) {
+export function ParticleCanvas({ preset, density, isPlaying = true, palette, ecoMode = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
@@ -56,12 +57,13 @@ export function ParticleCanvas({ preset, density, isPlaying = true, palette }: P
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    if (effectivePreset === 'none' || prefersReduced) {
+    if (effectivePreset === 'none' || prefersReduced || ecoMode || !isPlaying) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
 
-    let rafId = 0;
+    let rafId: number | null = null;
+    let disposed = false;
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
 
@@ -122,9 +124,16 @@ export function ParticleCanvas({ preset, density, isPlaying = true, palette }: P
     let accent = readAccent();
     let frame = 0;
 
+    const stopLoop = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const tick = () => {
-      if (document.hidden) {
-        rafId = requestAnimationFrame(tick);
+      if (disposed || document.hidden || !playingRef.current) {
+        rafId = null;
         return;
       }
 
@@ -241,13 +250,26 @@ export function ParticleCanvas({ preset, density, isPlaying = true, palette }: P
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    const startLoop = () => {
+      if (disposed || document.hidden || !playingRef.current || rafId !== null) return;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else if (playingRef.current) startLoop();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('resize', onResize);
     };
-  }, [effectivePreset, density, palette?.primary, palette?.mood]);
+  }, [effectivePreset, density, palette?.primary, palette?.mood, isPlaying, ecoMode]);
 
   return <canvas ref={canvasRef} className="particle-canvas" aria-hidden="true" />;
 }

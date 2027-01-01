@@ -53,6 +53,7 @@ class OpplayerAudioEngine {
     durationSec: 4,
   };
   private crossfadeTimer: number | null = null;
+  private suspendTimer: number | null = null;
 
   /**
    * Single shared AudioContext pipeline:
@@ -94,10 +95,25 @@ class OpplayerAudioEngine {
       this.masterGain.connect(this.ctx.destination);
     }
 
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  private scheduleContextSuspend(): void {
+    if (this.suspendTimer !== null) clearTimeout(this.suspendTimer);
+    // Suspend AudioContext after ~5s idle/paused so the DSP graph burns zero CPU
+    this.suspendTimer = window.setTimeout(() => {
+      this.suspendTimer = null;
+      if (!this.isPlaying && this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => undefined);
+      }
+    }, 5_000);
   }
 
   public resumeOnUserGesture(): void {
@@ -560,6 +576,7 @@ class OpplayerAudioEngine {
     el.load();
     this.currentTrack = null;
     this.isPlaying = false;
+    this.scheduleContextSuspend();
   }
 
   public play() {
@@ -603,6 +620,7 @@ class OpplayerAudioEngine {
     }
     this.getMediaElement().pause();
     this.isPlaying = false;
+    this.scheduleContextSuspend();
   }
 
   public seek(sec: number) {

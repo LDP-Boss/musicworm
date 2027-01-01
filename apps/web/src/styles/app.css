@@ -507,6 +507,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 240px;
 }
 
 .home-section-title {
@@ -1033,16 +1035,14 @@ button {
   will-change: transform, opacity;
 }
 
-/* Max Liquid Glass Optimization (iPhone-style frosted glassmorphism) */
+/* Max Liquid Glass Optimization — keep expensive blur strictly on floating chrome
+   (sidebar, mini player, bottom dock, topbar, settings drawer, and overlays), NOT scrolling card lists. */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   .mw-sidebar,
   .mw-mini-player,
   .mw-bottom-dock,
+  .mw-topbar,
   .settings-drawer,
-  .panel-card,
-  .media-card,
-  .recent-card,
-  .mix-card,
   .lyrics-panel,
   .np-queue-panel,
   .search-suggest-dropdown,
@@ -1396,6 +1396,8 @@ button {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 16px;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 240px;
 }
 
 .media-card {
@@ -1406,7 +1408,6 @@ button {
   border-radius: var(--radius-card);
   background: var(--bg-surface);
   border: var(--border-width) var(--border-style) var(--border-color);
-  backdrop-filter: blur(var(--backdrop-blur));
   box-shadow: var(--shadow-button);
   transition: transform 0.18s ease, border-color 0.18s ease;
 }
@@ -2109,7 +2110,6 @@ button {
   border-radius: var(--radius-card);
   background: var(--bg-surface);
   border: var(--border-width) var(--border-style) var(--border-color);
-  backdrop-filter: blur(var(--backdrop-blur));
   box-shadow: var(--shadow-button);
   display: flex;
   flex-direction: column;
@@ -3312,7 +3312,6 @@ html[data-nav-anim='off'] .fp-sheet {
   box-shadow: 0 26px 56px rgba(0, 0, 0, 0.52);
   transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
   pointer-events: none;
-  will-change: transform, opacity;
 }
 .fp-stack3d-back img {
   width: 100%;
@@ -3335,11 +3334,11 @@ html[data-nav-anim='off'] .fp-sheet {
   touch-action: pan-y;
   user-select: none;
   transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
-  will-change: transform, opacity;
 }
 .fp-stack3d-front.dragging {
   cursor: grabbing;
   transition: none;
+  will-change: transform;
 }
 .fp-stack3d-front img {
   width: 100%;
@@ -3553,7 +3552,6 @@ html[data-nav-anim='off'] .fp-sheet {
   place-items: center;
   pointer-events: none;
   transition: transform 0.36s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.3s ease;
-  will-change: transform, opacity;
 }
 .fp-vinyl-swipe-front {
   position: relative;
@@ -3565,11 +3563,40 @@ html[data-nav-anim='off'] .fp-sheet {
   touch-action: pan-y;
   user-select: none;
   transition: transform 0.36s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.22s ease;
-  will-change: transform, opacity;
 }
 .fp-vinyl-swipe-front.dragging {
   cursor: grabbing;
   transition: none;
+  will-change: transform;
+}
+
+/* ==========================================================================
+   Automatic Eco / Battery Saver Mode (Lite Mode or Battery <= 20% unplugged)
+   ========================================================================== */
+[data-eco='true'] .mw-sidebar,
+[data-eco='true'] .mw-mini-player,
+[data-eco='true'] .mw-bottom-dock,
+[data-eco='true'] .mw-topbar,
+[data-eco='true'] .settings-drawer,
+[data-eco='true'] .lyrics-panel,
+[data-eco='true'] .np-queue-panel,
+[data-eco='true'] .search-suggest-dropdown,
+[data-eco='true'] .mini-popover,
+[data-eco='true'] .fp-sheet,
+[data-eco='true'] .profile-stats-sheet {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--bg-surface-strong, rgba(16, 19, 28, 0.94)) !important;
+}
+
+[data-eco='true'] .bg-pattern,
+[data-eco='true'] .wallpaper-layer {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-eco='true'] .fp-vinyl-disc {
+  animation-duration: 18s;
 }
 
 /* ==========================================================================
