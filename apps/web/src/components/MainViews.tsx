@@ -41,7 +41,7 @@ import type {
   RoomParticipant,
   Track,
 } from '@have-n/shared';
-import { fetchSearchSuggestions, fixLocalMetadata, searchTracks } from '../lib/api';
+import { fetchHomeRecommendations, fetchSearchSuggestions, fixLocalMetadata, searchTracks } from '../lib/api';
 import type { SavedDownloadedTrack } from '../lib/download';
 import { cleanArtistLabel, cleanSongTitle, normalizeSongKey } from '../lib/format';
 import { hapticDouble, hapticLight, hapticMedium } from '../lib/haptics';
@@ -428,8 +428,8 @@ interface AutoMix {
 /* ==========================================================================
    DISCOVER / HOME VIEW (Last Played, Relevant Songs, Auto-Mixed Playlists)
    ========================================================================== */
-const HOME_RECS_CACHE_KEY = 'opplayer_home_recs_v1';
-const HOME_RECS_TTL_MS = 45 * 60 * 1000;
+const HOME_RECS_CACHE_KEY = 'opplayer_home_recs_v2';
+const HOME_RECS_TTL_MS = 12 * 60 * 1000;
 
 interface CachedHomeRecs {
   seedQuery: string;
@@ -463,10 +463,29 @@ function writeHomeRecsCache(data: CachedHomeRecs): void {
   }
 }
 
+function dedupeHomeTracks(list: Track[], excludeIds?: Set<string>, excludeKeys?: Set<string>): Track[] {
+  const seenIds = new Set<string>(excludeIds ? [...excludeIds] : []);
+  const seenSourceIds = new Set<string>();
+  const seenKeys = new Set<string>(excludeKeys ? [...excludeKeys] : []);
+  const out: Track[] = [];
+  for (const t of list) {
+    const rawId = (t.sourceId || t.id).replace(/^(yt-|jio-|js-)/, '').trim();
+    const k = normalizeSongKey(t.title, t.artist);
+    if (seenIds.has(t.id) || (rawId && seenSourceIds.has(rawId)) || (k.length >= 2 && seenKeys.has(k))) continue;
+    seenIds.add(t.id);
+    if (rawId) seenSourceIds.add(rawId);
+    if (k.length >= 2) seenKeys.add(k);
+    out.push(t);
+  }
+  return out;
+}
+
 export function DiscoverView({
   currentTrack,
   recentlyPlayed,
   youtubeSeeds,
+  userInterests,
+  topArtists,
   favorites,
   downloadedIds,
   downloadStates,
@@ -479,6 +498,8 @@ export function DiscoverView({
   currentTrack: Track | null;
   recentlyPlayed: Track[];
   youtubeSeeds: string[];
+  userInterests?: string[];
+  topArtists?: string[];
   favorites: Track[];
   downloadedIds: string[];
   downloadStates: Record<string, 'loading' | 'done' | 'error'>;
@@ -489,34 +510,44 @@ export function DiscoverView({
   onGoSearch: () => void;
 }) {
   const cachedInitial = useMemo(() => readHomeRecsCache(), []);
-  const [recommended, setRecommended] = useState<Track[]>(() => cachedInitial?.recommended ?? []);
-  const [trending, setTrending] = useState<Track[]>(() => cachedInitial?.trending ?? []);
+  const [recommended, setRecommended] = useState<Track[]>(() =>
+    dedupeHomeTracks(cachedInitial?.recommended ?? []),
+  );
+  const [trending, setTrending] = useState<Track[]>(() =>
+    dedupeHomeTracks(cachedInitial?.trending ?? []),
+  );
   const [loading, setLoading] = useState(
     () => !(cachedInitial?.recommended?.length || cachedInitial?.trending?.length),
   );
   const [refreshTick, setRefreshTick] = useState(0);
   const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
 
-  const seedQuery = useMemo(() => {
-    if (youtubeSeeds.length) return youtubeSeeds[0];
-    const latest = recentlyPlayed[0];
-    if (latest) return `${latest.artist.split(',')[0].trim()} hits`.trim();
-    return 'Telugu trending hits';
-  }, [youtubeSeeds, recentlyPlayed]);
+  const seedSignature = useMemo(
+    () =>
+      [
+        ...(youtubeSeeds.slice(0, 2)),
+        ...(topArtists?.slice(0, 3) ?? []),
+        ...(userInterests?.slice(0, 4) ?? []),
+      ]
+        .join('|')
+        .toLowerCase(),
+    [youtubeSeeds, topArtists, userInterests],
+  );
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const stored = readHomeRecsCache();
     const isFresh =
       stored &&
-      stored.seedQuery === seedQuery &&
+      stored.seedQuery === seedSignature &&
       Date.now() - stored.savedAt < HOME_RECS_TTL_MS &&
       (stored.recommended.length > 0 || stored.trending.length > 0);
 
-    // If reopening/refreshing within TTL and user didn't click Refresh, render cached instantly without hitting API
+    // If reopening within the short rotation TTL and user didn't click Refresh, render cached instantly
     if (isFresh && refreshTick === 0) {
-      setRecommended(stored.recommended);
-      setTrending(stored.trending);
+      setRecommended(dedupeHomeTracks(stored.recommended));
+      setTrending(dedupeHomeTracks(stored.trending));
       setLoading(false);
       return;
     }
@@ -525,44 +556,53 @@ export function DiscoverView({
       setLoading(true);
     }
 
-    Promise.all([
-      searchTracks(seedQuery, { limit: 12 }),
-      searchTracks('trending music hits 2026', { limit: 10 }),
-    ])
-      .then(([recRes, ytRes]) => {
+    const recentRawIds = recentlyPlayed.map((t) => t.sourceId || t.id);
+    const mergedInterests = [
+      ...new Set([...(userInterests ?? []), ...youtubeSeeds]),
+    ].slice(0, 8);
+    const mergedArtists = [
+      ...new Set([
+        ...(topArtists ?? []),
+        ...recentlyPlayed.slice(0, 4).map((t) => t.artist.split(',')[0].trim()),
+      ]),
+    ].slice(0, 6);
+
+    fetchHomeRecommendations({
+      interests: mergedInterests,
+      artists: mergedArtists,
+      excludeIds: recentRawIds,
+      limit: 26,
+      seedOffset: refreshTick,
+      signal: controller.signal,
+    })
+      .then((recRes) => {
         if (cancelled) return;
         const recentIds = new Set(recentlyPlayed.map((t) => t.id));
         const recentKeys = new Set(recentlyPlayed.map((t) => normalizeSongKey(t.title, t.artist)));
-        const seenKeys = new Set<string>();
-        const dedupeClean = (list: Track[]) =>
-          list.filter((t) => {
-            const k = normalizeSongKey(t.title, t.artist);
-            if (recentIds.has(t.id) || recentKeys.has(k) || seenKeys.has(k)) return false;
-            seenKeys.add(k);
-            return true;
-          });
-        const recFiltered = dedupeClean(recRes.results);
-        const nextRec = recFiltered.length ? recFiltered : recRes.results;
-        const nextTrend = dedupeClean(ytRes.results);
 
-        // Only overwrite cache & UI if we actually got tracks (never clobber cache with empty 429 failures)
+        const freshPool = dedupeHomeTracks(recRes.results, recentIds, recentKeys);
+        const pool = freshPool.length >= 6 ? freshPool : dedupeHomeTracks(recRes.results);
+        const nextRec = pool.slice(0, 14);
+        const nextTrend = pool.slice(14, 26);
+
+        // Only overwrite cache & UI if we actually got tracks (never clobber cache with empty failures)
         if (nextRec.length > 0 || nextTrend.length > 0) {
           setRecommended(nextRec);
           setTrending(nextTrend);
           writeHomeRecsCache({
-            seedQuery,
+            seedQuery: seedSignature,
             recommended: nextRec,
             trending: nextTrend,
             savedAt: Date.now(),
           });
         } else if (!recommended.length && !trending.length && (recentlyPlayed.length || favorites.length)) {
-          setRecommended([...favorites, ...recentlyPlayed].slice(0, 10));
+          setRecommended(dedupeHomeTracks([...favorites, ...recentlyPlayed]).slice(0, 10));
         }
       })
       .catch(() => {
-        // Silently keep cached / recently played / favorites — never show raw 429 errors
+        if (controller.signal.aborted) return;
         if (!cancelled && !recommended.length && !trending.length && (recentlyPlayed.length || favorites.length)) {
-          setRecommended([...favorites, ...recentlyPlayed].slice(0, 10));
+          setRecommended(dedupeHomeTracks([...favorites, ...recentlyPlayed]).slice(0, 10));
         }
       })
       .finally(() => {
@@ -571,8 +611,9 @@ export function DiscoverView({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [seedQuery, refreshTick]);
+  }, [seedSignature, refreshTick]);
 
   const autoMixes = useMemo<AutoMix[]>(() => {
     const dedupe = (list: Track[]) => {

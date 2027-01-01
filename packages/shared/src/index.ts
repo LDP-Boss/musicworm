@@ -18,6 +18,7 @@ export interface Track {
   duration: number; // seconds
   artworkUrl: string;
   streamUrl?: string; // CORS-safe audio URL or API proxy path
+  playbackMode?: 'audio' | 'youtube-iframe';
   language?: string;
   year?: number;
   genre?: string;

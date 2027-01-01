@@ -217,7 +217,7 @@ export async function getYtmAudioStream(
   duration: number;
   resolvedTitle: string;
   clientUsed: string;
-} | { error: string; clientUsed: string }> {
+} | { error: string; clientUsed: string; code?: string }> {
   const cleanId = videoId.replace(/^(yt-|js-|jio-)/, '').trim();
   if (!cleanId) return { error: 'Missing YouTube videoId', clientUsed: 'none' };
 
@@ -269,5 +269,11 @@ export async function getYtmAudioStream(
     }
   }
 
-  return { error: lastError, clientUsed: 'WEB->ANDROID->TV_EMBEDDED' };
+  return {
+    error: lastError,
+    clientUsed: 'WEB->ANDROID->TV_EMBEDDED',
+    code: /403|forbidden|sign in|bot|confirm|unplayable|unavailable|login/i.test(lastError)
+      ? 'YT_403'
+      : 'YT_STREAM_FAILED',
+  };
 }

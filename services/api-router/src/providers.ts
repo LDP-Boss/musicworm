@@ -244,9 +244,46 @@ function enqueueJioSaavnSlot(): Promise<void> {
   return jioQueueChain;
 }
 
-export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]> {
+function upgradeJioSaavnArtwork(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  return rawUrl
+    .replace(/-(50x50|150x150)\.(jpg|jpeg|png|webp)/i, '-500x500.$2')
+    .replace(/_(50x50|150x150)\.(jpg|jpeg|png|webp)/i, '_500x500.$2');
+}
+
+function pickBestJioImage(images?: Array<{ quality?: string; url?: string }>): string {
+  if (!Array.isArray(images) || images.length === 0) return '';
+  const best =
+    images.find((i) => i.quality === '500x500' && i.url) ||
+    images[images.length - 1];
+  return upgradeJioSaavnArtwork(best?.url ?? '');
+}
+
+function normalizeDedupTitleKey(raw: string): string {
+  return cleanMatchTitle(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function normalizeDedupArtistKey(raw: string): string {
+  return cleanMatchArtist(raw.split(',')[0] || raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function shuffleTracks<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export async function searchJioSaavn(query: string, limit = 10, page = 1): Promise<Track[]> {
   const normalized = query.trim().toLowerCase();
-  const key = `${normalized}::${limit}`;
+  const safePage = Math.max(1, Math.min(4, Math.floor(page) || 1));
+  const key = `${normalized}::${limit}::p${safePage}`;
   const now = Date.now();
 
   const cached = jioLocalCache.get(key);
@@ -261,15 +298,15 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
   const work = (async (): Promise<Track[]> => {
     await enqueueJioSaavnSlot();
     const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
-    const url = `${base}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
+    const url = `${base}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}&page=${safePage}`;
     try {
       const res = await safeFetch(url, { headers: BROWSER_JIOSAAVN_HEADERS }, 5500, 0);
       if (res.status === 429) {
-        console.warn(`[api-router] JioSaavn HTTP 429 for "${query}" — serving stale cache if available`);
+        console.warn(`[api-router] JioSaavn HTTP 429 for "${query}" p${safePage} — serving stale cache if available`);
         return cached?.tracks ?? [];
       }
       if (!res.ok) {
-        console.warn(`[api-router] JioSaavn HTTP ${res.status} for "${query}"`);
+        console.warn(`[api-router] JioSaavn HTTP ${res.status} for "${query}" p${safePage}`);
         return cached?.tracks ?? [];
       }
       const data = (await res.json()) as {
@@ -293,7 +330,7 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
       const mapped: Track[] = items
         .filter((item) => Number(item.duration ?? 0) <= 900)
         .map((item) => {
-        const img = item.image?.[item.image.length - 1]?.url ?? '';
+        const img = pickBestJioImage(item.image);
         const dl =
           item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
           item.downloadUrl?.[item.downloadUrl.length - 1]?.url;
@@ -320,7 +357,7 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
       }
       return mapped;
     } catch (err) {
-      console.warn(`[api-router] JioSaavn request failed for "${query}": ${(err as Error).message}`);
+      console.warn(`[api-router] JioSaavn request failed for "${query}" p${safePage}: ${(err as Error).message}`);
       return cached?.tracks ?? [];
     } finally {
       jioInFlight.delete(key);
@@ -329,6 +366,120 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
 
   jioInFlight.set(key, work);
   return work;
+}
+
+const DEFAULT_REC_SEED_POOL: string[] = [
+  'Telugu melody hits',
+  'latest Telugu songs',
+  'Telugu mass beats',
+  'Hindi romantic hits',
+  'Bollywood latest songs',
+  'Arijit Singh hits',
+  'Tamil Anirudh hits',
+  'Tamil melody classics',
+  'Ilaiyaraaja evergreen hits',
+  'AR Rahman classics',
+  'English pop hits',
+  'global indie chill',
+  'Lo-Fi chill beats',
+  'late night acoustic vibes',
+  '90s retro classics',
+  'trending party hits',
+];
+
+export async function fetchDiversifiedRecommendations(options: {
+  interests?: string[];
+  artists?: string[];
+  excludeIds?: string[];
+  limit?: number;
+  seedOffset?: number;
+}): Promise<{ tracks: Track[]; seedsUsed: string[]; pagesUsed: number[] }> {
+  const limit = Math.min(36, Math.max(6, options.limit ?? 20));
+  const rotation = Math.abs(Math.floor(options.seedOffset ?? 0)) + Math.floor(Date.now() / (10 * 60 * 1000));
+
+  const personalSeeds = [
+    ...(options.artists ?? []).map((a) => `${a.trim()} hits`).filter((s) => s.length > 5),
+    ...(options.interests ?? [])
+      .map((i) => i.trim())
+      .filter((s) => s.length >= 3)
+      .map((i) => (i.toLowerCase().includes('hit') || i.toLowerCase().includes('lofi') || i.toLowerCase().includes('lo-fi') ? i : `${i} songs`)),
+  ];
+
+  // Pick up to 2 rotating personal seeds + 3 diverse language/mood/classic seeds
+  const selectedSeeds: string[] = [];
+  const usedLower = new Set<string>();
+  const addUniqueSeed = (q: string) => {
+    const clean = q.trim();
+    const low = clean.toLowerCase();
+    if (!clean || usedLower.has(low)) return;
+    usedLower.add(low);
+    selectedSeeds.push(clean);
+  };
+
+  if (personalSeeds.length > 0) {
+    for (let i = 0; i < Math.min(2, personalSeeds.length); i++) {
+      addUniqueSeed(personalSeeds[(rotation + i) % personalSeeds.length]);
+    }
+  }
+
+  let cursor = rotation * 3;
+  let guard = 0;
+  while (selectedSeeds.length < 5 && guard < DEFAULT_REC_SEED_POOL.length) {
+    addUniqueSeed(DEFAULT_REC_SEED_POOL[cursor % DEFAULT_REC_SEED_POOL.length]);
+    cursor += 1;
+    guard += 1;
+  }
+
+  // Rotate page numbers strictly across 1..4 so every cycle explores fresh catalog pages
+  const pagesUsed = selectedSeeds.map((_, i) => ((rotation + i) % 4) + 1);
+
+  const settled = await Promise.allSettled(
+    selectedSeeds.map((seed, idx) => searchJioSaavn(seed, 10, pagesUsed[idx])),
+  );
+
+  const rawPool: Track[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value.length > 0) {
+      rawPool.push(...r.value);
+    }
+  }
+
+  const excludeRawIds = new Set(
+    (options.excludeIds ?? [])
+      .map((id) => id.trim())
+      .filter(Boolean)
+      .flatMap((id) => [id, id.replace(/^(yt-|jio-|js-)/, '')]),
+  );
+
+  const seenSourceIds = new Set<string>();
+  const seenTitleArtist = new Set<string>();
+  const filtered: Track[] = [];
+
+  for (const t of shuffleTracks(rawPool)) {
+    const rawSourceId = (t.sourceId || t.id).replace(/^(yt-|jio-|js-)/, '').trim();
+    const titleKey = normalizeDedupTitleKey(t.title);
+    const artistKey = normalizeDedupArtistKey(t.artist);
+    const comboKey = `${titleKey}::${artistKey}`;
+
+    if (excludeRawIds.has(t.id) || (rawSourceId && excludeRawIds.has(rawSourceId))) continue;
+    if (rawSourceId && seenSourceIds.has(rawSourceId)) continue;
+    if (titleKey.length >= 2 && seenTitleArtist.has(comboKey)) continue;
+
+    if (rawSourceId) seenSourceIds.add(rawSourceId);
+    if (titleKey.length >= 2) seenTitleArtist.add(comboKey);
+
+    filtered.push({
+      ...t,
+      sourceId: rawSourceId || t.sourceId,
+      artworkUrl: upgradeJioSaavnArtwork(t.artworkUrl),
+    });
+  }
+
+  return {
+    tracks: filtered.slice(0, limit),
+    seedsUsed: selectedSeeds,
+    pagesUsed,
+  };
 }
 
 export async function fetchJioSaavnSongById(songId: string): Promise<Track | null> {
@@ -361,7 +512,7 @@ export async function fetchJioSaavnSongById(songId: string): Promise<Track | nul
     };
     const item = data.data?.[0];
     if (!item?.id) return null;
-    const img = item.image?.[item.image.length - 1]?.url ?? '';
+    const img = pickBestJioImage(item.image);
     const dl =
       item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
       item.downloadUrl?.[item.downloadUrl.length - 1]?.url;

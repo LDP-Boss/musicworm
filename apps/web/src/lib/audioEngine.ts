@@ -2,6 +2,7 @@ import type { CrossfadeSettings, EqualizerSettings, Track, VibrationIntensity } 
 import { EQ_BAND_FREQS, EQ_BAND_TYPES } from '../data/catalog';
 import { normalizeStreamUrl } from './api';
 import { isHapticsEnabled } from './haptics';
+import { youtubeIFrame } from './youtubeIFrame';
 
 export interface AudioFrameStats {
   bass: number; // 0..1
@@ -27,11 +28,15 @@ class OpplayerAudioEngine {
   private dataArray: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(128));
 
   private currentTrack: Track | null = null;
+  private activeBackend: 'html5' | 'youtube-iframe' = 'html5';
   private isPlaying = false;
   private volume = 0.78;
   private lastVibrateMs = 0;
   private rollingBassAvg = 0;
+  private onEndedCb: (() => void) | null = null;
+  private onStateChangeCb: ((playing: boolean) => void) | null = null;
   private onPlaybackError: ((track: Track, reason: string) => void) | null = null;
+  private ytPhase = 0;
   private eqSettings: EqualizerSettings = {
     enabled: true,
     preset: 'Flat',
@@ -151,7 +156,30 @@ class OpplayerAudioEngine {
   }
 
   public setOnEnded(cb: () => void) {
-    this.getMediaElement().onended = cb;
+    this.onEndedCb = cb;
+    this.getMediaElement().onended = () => {
+      if (this.activeBackend === 'html5') this.onEndedCb?.();
+    };
+    youtubeIFrame.setOnEnded(() => {
+      if (this.activeBackend === 'youtube-iframe') this.onEndedCb?.();
+    });
+  }
+
+  public setOnStateChange(cb: (playing: boolean) => void) {
+    this.onStateChangeCb = cb;
+    youtubeIFrame.setOnStateChange((playing) => {
+      if (this.activeBackend !== 'youtube-iframe') return;
+      this.isPlaying = playing;
+      this.onStateChangeCb?.(playing);
+    });
+    youtubeIFrame.setOnError((code) => {
+      if (this.activeBackend !== 'youtube-iframe') return;
+      this.isPlaying = false;
+      this.onStateChangeCb?.(false);
+      if (this.currentTrack) {
+        this.onPlaybackError?.(this.currentTrack, `YouTube IFrame player error ${code}`);
+      }
+    });
   }
 
   public setOnError(cb: (track: Track, reason: string) => void) {
@@ -160,6 +188,7 @@ class OpplayerAudioEngine {
 
   public setVolume(v: number) {
     this.volume = Math.max(0, Math.min(1, v));
+    youtubeIFrame.setVolume(this.volume);
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
@@ -211,10 +240,41 @@ class OpplayerAudioEngine {
     return this.ctx?.state ?? 'uninitialized';
   }
 
-  public loadTrack(track: Track, autoPlay = true, initialTimeSec = 0) {
+  public loadYouTubeIFrame(track: Track, autoPlay = true, initialTimeSec = 0) {
     if (this.crossfadeTimer !== null) {
       clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
+    }
+    const el = this.getMediaElement();
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+
+    this.activeBackend = 'youtube-iframe';
+    this.currentTrack = track;
+    this.pendingSeekSec = null;
+    this.isPlaying = autoPlay;
+
+    const videoId = (track.sourceId || track.id).replace(/^yt-/, '').trim();
+    youtubeIFrame.setVolume(this.volume);
+    youtubeIFrame.loadVideo(videoId, autoPlay, initialTimeSec);
+  }
+
+  public loadTrack(track: Track, autoPlay = true, initialTimeSec = 0) {
+    if (track.playbackMode === 'youtube-iframe' && track.source === 'youtube') {
+      this.loadYouTubeIFrame(track, autoPlay, initialTimeSec);
+      return;
+    }
+
+    if (this.crossfadeTimer !== null) {
+      clearTimeout(this.crossfadeTimer);
+      this.crossfadeTimer = null;
+    }
+
+    // Switching back to HTML5 audio — cleanly stop any active YouTube IFrame playback
+    if (this.activeBackend === 'youtube-iframe') {
+      youtubeIFrame.stop();
+      this.activeBackend = 'html5';
     }
 
     const hadTrackPlaying = this.isPlaying && this.currentTrack !== null;
@@ -290,6 +350,8 @@ class OpplayerAudioEngine {
       clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
     }
+    youtubeIFrame.stop();
+    this.activeBackend = 'html5';
     const el = this.getMediaElement();
     el.pause();
     el.removeAttribute('src');
@@ -299,7 +361,13 @@ class OpplayerAudioEngine {
   }
 
   public play() {
-    if (!this.currentTrack || !this.currentTrack.streamUrl) return;
+    if (!this.currentTrack) return;
+    if (this.activeBackend === 'youtube-iframe') {
+      this.isPlaying = true;
+      youtubeIFrame.play();
+      return;
+    }
+    if (!this.currentTrack.streamUrl) return;
     this.resumeOnUserGesture();
     this.attachMediaElementToGraph();
     this.isPlaying = true;
@@ -317,12 +385,21 @@ class OpplayerAudioEngine {
 
   public pause() {
     if (!this.isPlaying) return;
+    if (this.activeBackend === 'youtube-iframe') {
+      youtubeIFrame.pause();
+      this.isPlaying = false;
+      return;
+    }
     this.getMediaElement().pause();
     this.isPlaying = false;
   }
 
   public seek(sec: number) {
     if (!this.currentTrack) return;
+    if (this.activeBackend === 'youtube-iframe') {
+      youtubeIFrame.seekTo(sec);
+      return;
+    }
     const el = this.getMediaElement();
     if (!Number.isFinite(el.duration) || el.duration <= 0) {
       this.pendingSeekSec = Math.max(0, sec);
@@ -335,21 +412,58 @@ class OpplayerAudioEngine {
 
   public getCurrentTime(): number {
     if (!this.currentTrack) return 0;
+    if (this.activeBackend === 'youtube-iframe') {
+      return youtubeIFrame.getCurrentTime();
+    }
     if (this.pendingSeekSec !== null) return this.pendingSeekSec;
     return this.getMediaElement().currentTime || 0;
   }
 
   public getDuration(): number {
+    if (this.activeBackend === 'youtube-iframe') {
+      const ytDur = youtubeIFrame.getDuration();
+      if (ytDur > 0) return ytDur;
+      return this.currentTrack?.duration || 0;
+    }
     const elDur = this.getMediaElement().duration;
     if (Number.isFinite(elDur) && elDur > 0) return elDur;
     return this.currentTrack?.duration || 0;
   }
 
   public getIsPlaying(): boolean {
+    if (this.activeBackend === 'youtube-iframe') {
+      return this.isPlaying && youtubeIFrame.getIsPlaying();
+    }
     return this.isPlaying && !this.getMediaElement().paused;
   }
 
+  public getActiveBackend(): 'html5' | 'youtube-iframe' {
+    return this.activeBackend;
+  }
+
   public sampleFrequencies(vibration: VibrationIntensity): AudioFrameStats {
+    if (this.activeBackend === 'youtube-iframe' && this.isPlaying) {
+      // Cross-origin YouTube IFrame does not expose PCM to AnalyserNode;
+      // provide a gentle breathing curve so the UI spectrum stays softly alive while playing.
+      this.ytPhase += 0.065;
+      const bars = Array.from({ length: 24 }, (_, i) => {
+        const wave =
+          0.18 +
+          0.16 * Math.sin(this.ytPhase + i * 0.42) +
+          0.08 * Math.sin(this.ytPhase * 1.9 + i * 0.85);
+        return Math.max(0.08, Math.min(0.62, wave));
+      });
+      const bass = 0.22 + 0.1 * Math.sin(this.ytPhase * 1.2);
+      return {
+        bass: Math.max(0, Math.min(0.45, bass)),
+        mid: 0.2,
+        high: 0.15,
+        isBeatHit: false,
+        vibrationTriggered: false,
+        bars,
+      };
+    }
+
     if (!this.analyser || !this.isPlaying) {
       return {
         bass: 0,

@@ -785,7 +785,7 @@ export default function App() {
         }
       };
 
-      if (prepared.streamUrl || prepared.source === 'local') {
+      if (prepared.streamUrl || prepared.source === 'local' || prepared.playbackMode === 'youtube-iframe') {
         audioEngine.stopAndReset();
         startPlayback(prepared);
       } else {
@@ -798,7 +798,7 @@ export default function App() {
         void resolveTrackStream(prepared, controller.signal)
           .then((resolved) => {
             if (reqId !== playRequestRef.current || controller.signal.aborted) return;
-            if (!resolved.streamUrl) {
+            if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
               showVolumeToast(`Couldn't load this track from ${prepared.source}`);
               consecutiveSkipsRef.current += 1;
               if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
@@ -844,12 +844,16 @@ export default function App() {
         broadcastRoomState(resolved, audioEngine.getIsPlaying(), 0);
       };
 
-      if (first.streamUrl || first.source === 'local') {
+      if (first.streamUrl || first.source === 'local' || first.playbackMode === 'youtube-iframe') {
         start(first);
       } else {
         setIsPlaying(false);
         void resolveTrackStream(first)
-          .then(start)
+          .then((resolved) => {
+            if (resolved.streamUrl || resolved.playbackMode === 'youtube-iframe') {
+              start(resolved);
+            }
+          })
           .catch(() => undefined);
       }
     },
@@ -876,7 +880,7 @@ export default function App() {
         void refillRadioIfNeeded(resolved, queue.length, idx);
       };
 
-      if (prepared.streamUrl || prepared.source === 'local') {
+      if (prepared.streamUrl || prepared.source === 'local' || prepared.playbackMode === 'youtube-iframe') {
         audioEngine.stopAndReset();
         start(prepared);
       } else {
@@ -888,7 +892,7 @@ export default function App() {
         void resolveTrackStream(prepared, controller.signal)
           .then((resolved) => {
             if (reqId !== playRequestRef.current || controller.signal.aborted) return;
-            if (!resolved.streamUrl) {
+            if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
               showVolumeToast(`Couldn't load this track from ${prepared.source}`);
               consecutiveSkipsRef.current += 1;
               if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
@@ -946,9 +950,17 @@ export default function App() {
         setIsPlaying(audioEngine.getIsPlaying());
         broadcastRoomState(resolved, audioEngine.getIsPlaying(), resumeAt);
       };
-      if (!currentTrack.streamUrl && currentTrack.source !== 'local') {
+      if (
+        !currentTrack.streamUrl &&
+        currentTrack.source !== 'local' &&
+        currentTrack.playbackMode !== 'youtube-iframe'
+      ) {
         void resolveTrackStream(currentTrack)
           .then((resolved) => {
+            if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
+              showVolumeToast(`Couldn't load this track from ${currentTrack.source}`);
+              return;
+            }
             setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
             startNow(resolved);
           })
@@ -1058,6 +1070,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    audioEngine.setOnStateChange((playing) => {
+      setIsPlaying(playing);
+    });
     audioEngine.setOnEnded(() => {
       consecutiveSkipsRef.current = 0;
       const sKey = playSessionKeyRef.current;
@@ -1536,6 +1551,11 @@ export default function App() {
                 currentTrack={currentTrack}
                 recentlyPlayed={recentlyPlayed}
                 youtubeSeeds={youtubeSeeds}
+                userInterests={listeningStats.interests}
+                topArtists={Object.entries(listeningStats.artist_counts || {})
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 6)
+                  .map(([name]) => name)}
                 favorites={favorites}
                 downloadedIds={downloadedIds}
                 downloadStates={downloadStates}

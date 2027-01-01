@@ -15,6 +15,7 @@ import {
   buildRadioQueue,
   cleanMatchArtist,
   cleanMatchTitle,
+  fetchDiversifiedRecommendations,
   fetchJioSaavnSongById,
   fetchLyrics,
   isRecommendationQuery,
@@ -241,6 +242,88 @@ app.get('/search', async (c) => {
   return c.json({ ...payload, latencyMs: Date.now() - start });
 });
 
+// Rotated multi-seed JioSaavn Home recommendations (mixes user interests/artists + diverse language/mood seeds)
+app.get('/recommendations', async (c) => {
+  const start = Date.now();
+  const limit = Math.min(36, Math.max(6, Number(c.req.query('limit') || 22)));
+  const seedOffset = Number(c.req.query('seed') || 0);
+  const interests = (c.req.query('interests') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+  const artists = (c.req.query('artists') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const excludeIds = (c.req.query('excludeIds') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 60);
+
+  const timeBucket = Math.floor(Date.now() / (10 * MINUTE_MS));
+  const cacheKey = `recs:v2:${timeBucket}:${seedOffset}:${artists.join('|').toLowerCase()}:${interests.join('|').toLowerCase()}:${limit}`;
+
+  const cached = cache.get<{ tracks: Track[]; seedsUsed: string[]; pagesUsed: number[] }>(cacheKey);
+  if (cached && excludeIds.length === 0) {
+    c.header('X-Cache', 'HIT');
+    c.header('X-Latency-Ms', String(Date.now() - start));
+    return c.json({
+      results: cached.tracks,
+      seedsUsed: cached.seedsUsed,
+      pagesUsed: cached.pagesUsed,
+      cached: true,
+      latencyMs: Date.now() - start,
+    });
+  }
+
+  try {
+    const rec = await fetchDiversifiedRecommendations({
+      interests,
+      artists,
+      excludeIds,
+      limit,
+      seedOffset,
+    });
+    if (rec.tracks.length > 0) {
+      cache.set(cacheKey, rec, 12 * MINUTE_MS);
+      c.header('X-Cache', 'MISS');
+      c.header('X-Latency-Ms', String(Date.now() - start));
+      return c.json({
+        results: rec.tracks,
+        seedsUsed: rec.seedsUsed,
+        pagesUsed: rec.pagesUsed,
+        cached: false,
+        latencyMs: Date.now() - start,
+      });
+    }
+  } catch (err) {
+    console.warn('[api-router] /recommendations failed:', (err as Error).message);
+  }
+
+  const stale = cache.getStale<{ tracks: Track[]; seedsUsed: string[]; pagesUsed: number[] }>(cacheKey);
+  if (stale?.tracks?.length) {
+    c.header('X-Cache', 'STALE-FALLBACK');
+    return c.json({
+      results: stale.tracks,
+      seedsUsed: stale.seedsUsed,
+      pagesUsed: stale.pagesUsed,
+      cached: true,
+      latencyMs: Date.now() - start,
+    });
+  }
+
+  return c.json({
+    results: FALLBACK_CATALOG.slice(0, Math.min(limit, 8)),
+    seedsUsed: ['fallback'],
+    pagesUsed: [1],
+    cached: true,
+    latencyMs: Date.now() - start,
+  });
+});
+
 // Strict YouTube Music-only search (videoCategoryId=10) + OAuth seed notes
 app.get('/youtube-music', async (c) => {
   const q = (c.req.query('q') || 'Telugu indie acoustic').trim();
@@ -442,9 +525,12 @@ app.get('/stream', async (c) => {
     }
 
     const errReason = 'error' in ytmStream ? ytmStream.error : 'No audio stream returned';
+    const errCode = 'code' in ytmStream && ytmStream.code ? ytmStream.code : 'YT_403';
+    const statusCode = errCode === 'YT_403' ? 403 : 502;
     console.warn('[STREAM]', {
       source: 'youtube',
       sourceId,
+      code: errCode,
       clientUsed: 'clientUsed' in ytmStream ? ytmStream.clientUsed : 'unknown',
       elapsedMs: Date.now() - startedAt,
       ok: false,
@@ -452,13 +538,16 @@ app.get('/stream', async (c) => {
     });
     return c.json(
       {
+        code: errCode,
         error: 'YouTube exact videoId audio stream unavailable',
         reason: errReason,
         source: 'youtube',
         sourceId,
+        videoId: sourceId,
+        fallback: 'youtube-iframe',
         streamUrl: null,
       },
-      502,
+      statusCode,
     );
   }
 
@@ -881,6 +970,7 @@ app.notFound((c) => {
       path: c.req.path,
       available: [
         '/health',
+        '/recommendations',
         '/search',
         '/youtube-music',
         '/stream',

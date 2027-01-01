@@ -35,9 +35,17 @@ export function stripSourcePrefix(rawId?: string): string {
   return (rawId || '').replace(/^(yt-|jio-|js-)/, '').trim();
 }
 
+function upgradeArtworkQuality(url?: string): string {
+  const raw = (url || '').trim();
+  if (!raw) return EMPTY_ARTWORK_URL;
+  return raw
+    .replace(/-(50x50|150x150)\.(jpg|jpeg|png|webp)/i, '-500x500.$2')
+    .replace(/_(50x50|150x150)\.(jpg|jpeg|png|webp)/i, '_500x500.$2');
+}
+
 export function normalizeTrack(track: Track): Track {
   const normalizedStream = normalizeStreamUrl(track.streamUrl);
-  const artworkUrl = track.artworkUrl?.trim() ? track.artworkUrl : EMPTY_ARTWORK_URL;
+  const artworkUrl = upgradeArtworkQuality(track.artworkUrl);
   const sourceId = stripSourcePrefix(track.sourceId || track.id);
   return {
     ...track,
@@ -66,6 +74,18 @@ export function isAbortError(err: unknown): boolean {
     return err.name === 'AbortError' || err.message.toLowerCase().includes('signal is aborted');
   }
   return false;
+}
+
+export class ApiHttpError extends Error {
+  public readonly status: number;
+  public readonly body: unknown;
+
+  constructor(status: number, body: unknown, message?: string) {
+    super(message || `HTTP ${status}`);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.body = body;
+  }
 }
 
 async function fetchJsonWithLog<T>(
@@ -104,7 +124,7 @@ async function fetchJsonWithLog<T>(
       cache,
       responsePreview: json,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new ApiHttpError(res.status, json);
     return json;
   } catch (err) {
     const latencyMs = Math.round(performance.now() - start);
@@ -223,6 +243,41 @@ export async function searchTracks(
   }
 }
 
+export async function fetchHomeRecommendations(options?: {
+  interests?: string[];
+  artists?: string[];
+  excludeIds?: string[];
+  limit?: number;
+  seedOffset?: number;
+  signal?: AbortSignal;
+}): Promise<{ results: Track[]; seedsUsed: string[]; pagesUsed: number[] }> {
+  const params = new URLSearchParams();
+  params.set('limit', String(options?.limit ?? 24));
+  if (options?.seedOffset) params.set('seed', String(options.seedOffset));
+  if (options?.interests?.length) params.set('interests', options.interests.slice(0, 10).join(','));
+  if (options?.artists?.length) params.set('artists', options.artists.slice(0, 8).join(','));
+  if (options?.excludeIds?.length) params.set('excludeIds', options.excludeIds.slice(0, 50).join(','));
+
+  try {
+    const res = await fetchJsonWithLog<{
+      results?: Track[];
+      seedsUsed?: string[];
+      pagesUsed?: number[];
+    }>(`/recommendations?${params.toString()}`, {
+      signal: options?.signal,
+      timeoutMs: 12_000,
+    });
+    return {
+      results: (res.results ?? []).filter((t) => !t.isDemoSynth && t.source !== 'demo').map(normalizeTrack),
+      seedsUsed: Array.isArray(res.seedsUsed) ? res.seedsUsed : [],
+      pagesUsed: Array.isArray(res.pagesUsed) ? res.pagesUsed : [],
+    };
+  } catch (err) {
+    if (options?.signal?.aborted) throw err;
+    return { results: [], seedsUsed: [], pagesUsed: [] };
+  }
+}
+
 export async function fetchYouTubeMusic(query: string, limit = 10): Promise<Track[]> {
   try {
     const res = await fetchJsonWithLog<{ results?: Track[] }>(
@@ -318,6 +373,8 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
       streamUrl?: string | null;
       duration?: number;
       error?: string;
+      code?: string;
+      fallback?: string;
     }>(`/stream?${params.toString()}`, { signal, timeoutMs: 25_000 });
 
     if (res.streamUrl) {
@@ -325,6 +382,7 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
         ...normalized,
         sourceId: rawSourceId,
         streamUrl: normalizeStreamUrl(res.streamUrl),
+        playbackMode: 'audio',
         duration: normalized.duration || res.duration || 0,
         isDemoSynth: false,
       };
@@ -332,6 +390,19 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
     if (signal?.aborted) {
       const abortErr = new DOMException('Aborted', 'AbortError');
       throw abortErr;
+    }
+    if (
+      normalized.source === 'youtube' &&
+      rawSourceId &&
+      (res.code === 'YT_403' || res.fallback === 'youtube-iframe')
+    ) {
+      return {
+        ...normalized,
+        sourceId: rawSourceId,
+        streamUrl: undefined,
+        playbackMode: 'youtube-iframe',
+        isDemoSynth: false,
+      };
     }
     console.warn('[opplayer] Same-source stream unavailable:', {
       source: normalized.source,
@@ -342,6 +413,39 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
     // Silently ignore aborted requests from rapid track switches or re-renders
     if (isAbortError(err) || signal?.aborted) {
       throw err;
+    }
+    // Render datacenter IP blocked by YouTube (HTTP 403 / YT_403 or 502):
+    // Seamlessly switch to the client-side YouTube IFrame Player API using the exact videoId!
+    if (normalized.source === 'youtube' && rawSourceId) {
+      const apiErr = err instanceof ApiHttpError ? err : null;
+      const bodyCode =
+        apiErr?.body && typeof apiErr.body === 'object'
+          ? (apiErr.body as { code?: string; fallback?: string }).code
+          : undefined;
+      const bodyFallback =
+        apiErr?.body && typeof apiErr.body === 'object'
+          ? (apiErr.body as { fallback?: string }).fallback
+          : undefined;
+      if (
+        !apiErr ||
+        apiErr.status === 403 ||
+        apiErr.status === 502 ||
+        bodyCode === 'YT_403' ||
+        bodyFallback === 'youtube-iframe'
+      ) {
+        console.info('[opplayer] YouTube datacenter stream blocked — falling back to IFrame player:', {
+          videoId: rawSourceId,
+          status: apiErr?.status ?? 'network/timeout',
+          code: bodyCode ?? 'YT_403',
+        });
+        return {
+          ...normalized,
+          sourceId: rawSourceId,
+          streamUrl: undefined,
+          playbackMode: 'youtube-iframe',
+          isDemoSynth: false,
+        };
+      }
     }
     console.warn('[opplayer] Same-source stream failed:', {
       source: normalized.source,
