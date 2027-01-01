@@ -378,13 +378,23 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
     return normalized;
   }
 
+  // Bypass Render's 25s YouTube datacenter block (HTTP 403 / timeout):
+  // Route YouTube tracks directly into the client-side YouTube IFrame Player API
+  // using the exact videoId so playback starts in ~1s from the user's own IP.
+  if (normalized.source === 'youtube' && rawSourceId) {
+    return {
+      ...normalized,
+      sourceId: rawSourceId,
+      streamUrl: undefined,
+      playbackMode: 'youtube-iframe',
+      isDemoSynth: false,
+    };
+  }
+
   // Strict same-source resolution — NEVER cross-search another provider!
   try {
     const params = new URLSearchParams({ source: normalized.source });
-    if (normalized.source === 'youtube') {
-      params.set('videoId', rawSourceId);
-      params.set('title', normalized.title);
-    } else if (normalized.source === 'jiosaavn') {
+    if (normalized.source === 'jiosaavn') {
       params.set('id', rawSourceId);
       params.set('title', normalized.title);
     } else {
@@ -398,7 +408,7 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
       error?: string;
       code?: string;
       fallback?: string;
-    }>(`/stream?${params.toString()}`, { signal, timeoutMs: 25_000 });
+    }>(`/stream?${params.toString()}`, { signal, timeoutMs: 12_000 });
 
     if (res.streamUrl) {
       return {

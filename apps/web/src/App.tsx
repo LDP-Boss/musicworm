@@ -320,6 +320,7 @@ export default function App() {
   } = useEfficiencyMode();
   const [profileStatsOpen, setProfileStatsOpen] = useState(false);
   const [dailyGreeting, setDailyGreeting] = useState<string | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
   const completedSessionIdRef = useRef<string | null>(null);
   const playSessionKeyRef = useRef<string | null>(null);
   const [installPromptEvent, setInstallPromptEvent] = useState<
@@ -426,8 +427,12 @@ export default function App() {
     [currentTrack, queue, queueIndex, currentTime, volume, prevVolume, shuffle, repeat],
   );
 
-  // Restore saved track into audioEngine in PAUSED state with exact currentTime on first mount
+  // Mount & bind the single persistent <audio id="opplayer-audio" crossOrigin="anonymous" />
+  // before restoring saved track state so AnalyserNode & DevTools always see the live node.
   useEffect(() => {
+    if (audioElRef.current) {
+      audioEngine.bindAudioElement(audioElRef.current);
+    }
     const saved = initialPlaybackRef.current;
     if (saved?.queue?.length) {
       const idx = Math.max(0, Math.min(saved.queue.length - 1, saved.queueIndex));
@@ -1498,6 +1503,14 @@ export default function App() {
 
   return (
     <>
+      <audio
+        ref={audioElRef}
+        id="opplayer-audio"
+        crossOrigin="anonymous"
+        preload="auto"
+        playsInline
+        hidden
+      />
       <BackgroundLayer appearance={appearance} wallpaperUrl={wallpaperUrl} bass={audioStats.bass} isPlaying={isPlaying} ecoMode={ecoMode} />
       <ParticleCanvas preset={appearance.particles} density={appearance.particleDensity} isPlaying={isPlaying} palette={artworkPalette} ecoMode={ecoMode} />
 

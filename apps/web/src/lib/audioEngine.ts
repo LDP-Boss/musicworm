@@ -157,13 +157,44 @@ class OpplayerAudioEngine {
     return this.activeLoadedSourceId;
   }
 
+  /**
+   * Binds the single mounted DOM `<audio id="opplayer-audio" crossOrigin="anonymous" />`
+   * element so DevTools, Web Audio AnalyserNode, and MediaSession share the exact same node.
+   */
+  public bindAudioElement(el: HTMLAudioElement): void {
+    if (this.mediaEl === el) return;
+    el.crossOrigin = 'anonymous';
+    el.preload = 'auto';
+    this.mediaEl = el;
+    this.attachAudioListeners(el);
+  }
+
   private getMediaElement(): HTMLAudioElement {
     if (!this.mediaEl) {
-      const el = document.createElement('audio');
+      const existing =
+        typeof document !== 'undefined'
+          ? (document.getElementById('opplayer-audio') as HTMLAudioElement | null)
+          : null;
+      const el = existing ?? document.createElement('audio');
+      if (!existing && typeof document !== 'undefined') {
+        el.id = 'opplayer-audio';
+        el.setAttribute('playsinline', '');
+        el.style.display = 'none';
+        document.body.appendChild(el);
+      }
       el.crossOrigin = 'anonymous';
       el.preload = 'auto';
+      this.mediaEl = el;
+      this.attachAudioListeners(el);
+    }
+    return this.mediaEl;
+  }
 
-      el.addEventListener('loadstart', () => {
+  private attachAudioListeners(el: HTMLAudioElement): void {
+    el.onended = () => {
+      if (this.activeBackend === 'html5') this.onEndedCb?.();
+    };
+    el.addEventListener('loadstart', () => {
         if (this.activeBackend !== 'html5' || !el.getAttribute('src')) return;
         this.setLoading(true);
       });
@@ -255,10 +286,6 @@ class OpplayerAudioEngine {
           this.onPlaybackError?.(this.currentTrack, 'Audio stream failed to load');
         }
       });
-
-      this.mediaEl = el;
-    }
-    return this.mediaEl;
   }
 
   /**
