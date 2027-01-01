@@ -12,7 +12,8 @@
   "dependencies": {
     "@have-n/shared": "*",
     "@hono/node-server": "^1.13.7",
-    "hono": "^4.6.16"
+    "hono": "^4.6.16",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

@@ -36,11 +36,12 @@ import type {
   CardViewMode,
   DownloadItem,
   Playlist,
+  PlaylistSummary,
   RoomChatMessage,
   RoomParticipant,
   Track,
 } from '@have-n/shared';
-import { fixLocalMetadata, searchTracks } from '../lib/api';
+import { fetchSearchSuggestions, fixLocalMetadata, searchTracks } from '../lib/api';
 import type { SavedDownloadedTrack } from '../lib/download';
 import { cleanArtistLabel, cleanSongTitle, normalizeSongKey } from '../lib/format';
 import { hapticDouble, hapticLight, hapticMedium } from '../lib/haptics';
@@ -880,12 +881,14 @@ export function SearchView({
   const [query, setQuery] = useState('');
   const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
   const [results, setResults] = useState<Track[]>([]);
+  const [ytPlaylists, setYtPlaylists] = useState<PlaylistSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
 
   // Live auto-suggest state
   const [suggestions, setSuggestions] = useState<Track[]>([]);
+  const [textSuggestions, setTextSuggestions] = useState<string[]>([]);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
@@ -930,6 +933,7 @@ export function SearchView({
     try {
       const res = await searchTracks(trimmed);
       setResults(res.results);
+      setYtPlaylists(Array.isArray(res.playlists) ? res.playlists : []);
       if (res.warnings?.length) setWarning(res.warnings[0]);
     } finally {
       setLoading(false);
@@ -966,10 +970,18 @@ export function SearchView({
       setSuggestLoading(true);
       setSuggestOpen(true);
 
-      searchTracks(trimmed, { limit: 12, signal: controller.signal })
-        .then((res) => {
+      Promise.allSettled([
+        searchTracks(trimmed, { limit: 12, signal: controller.signal }),
+        fetchSearchSuggestions(trimmed, controller.signal),
+      ])
+        .then(([tracksRes, textRes]) => {
           if (controller.signal.aborted) return;
-          setSuggestions(rankSuggestions(res.results, trimmed));
+          if (tracksRes.status === 'fulfilled') {
+            setSuggestions(rankSuggestions(tracksRes.value.results, trimmed));
+          }
+          if (textRes.status === 'fulfilled') {
+            setTextSuggestions(textRes.value.slice(0, 6));
+          }
           setActiveSuggestIdx(-1);
         })
         .catch(() => {
@@ -1076,6 +1088,25 @@ export function SearchView({
 
           {suggestOpen && query.trim().length > 0 && (
             <div className="search-suggest-dropdown" role="listbox" aria-label="Search suggestions">
+              {textSuggestions.length > 0 && (
+                <div className="chip-grid" style={{ padding: '4px 6px 6px', borderBottom: '1px solid var(--border-color)' }}>
+                  {textSuggestions.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      className="chip"
+                      style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                      onClick={() => {
+                        hapticLight();
+                        setQuery(s);
+                        void runSearch(s);
+                      }}
+                    >
+                      <Search size={10} /> {s}
+                    </button>
+                  ))}
+                </div>
+              )}
               {suggestLoading && suggestions.length === 0 ? (
                 <div className="suggest-empty">Finding popular matches for &ldquo;{query}&rdquo;...</div>
               ) : suggestions.length === 0 ? (
@@ -1180,6 +1211,38 @@ export function SearchView({
                   <X size={12} />
                 </button>
               </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {ytPlaylists.length > 0 && (
+        <div className="panel-card">
+          <h3 className="panel-card-title" style={{ margin: 0 }}>
+            <span>Playlists ({ytPlaylists.length})</span>
+            <span className="badge">YouTube Music</span>
+          </h3>
+          <div className="horizontal-scroll-row">
+            {ytPlaylists.map((pl) => (
+              <button
+                key={pl.id}
+                type="button"
+                className="recent-card"
+                onClick={() => {
+                  hapticLight();
+                  setQuery(pl.title);
+                  void runSearch(pl.title);
+                }}
+              >
+                <img src={pl.artworkUrl} alt={pl.title} />
+                <div className="recent-card-text">
+                  <strong>{pl.title}</strong>
+                  <span>
+                    {pl.author}
+                    {pl.itemCount ? ` · ${pl.itemCount}` : ''}
+                  </span>
+                </div>
+              </button>
             ))}
           </div>
         </div>

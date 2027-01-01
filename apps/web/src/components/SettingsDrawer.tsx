@@ -45,6 +45,7 @@ import type {
 } from '@have-n/shared';
 import { THEMES } from '../data/themes';
 import { EQ_BAND_LABELS, EQ_PRESETS } from '../data/catalog';
+import { formatListenTime, type ListeningStats, type UserProfile } from '../lib/analytics';
 import { checkApiHealth } from '../lib/api';
 import { audioEngine } from '../lib/audioEngine';
 import { hapticDouble, hapticLight } from '../lib/haptics';
@@ -93,6 +94,8 @@ interface Props {
   downloads: DownloadItem[];
   services: ConnectedService[];
   session: AuthSession;
+  userProfile?: UserProfile | null;
+  listeningStats?: ListeningStats | null;
 
   // Room (Listen Together) inside Settings catalogue
   roomCode: string | null;
@@ -1040,7 +1043,33 @@ export function SettingsDrawer(props: Props) {
 
           {/* 6. SIGN IN / ACCOUNT */}
           {tab === 'account' && (
-            <div className="panel-card">
+            <>
+              {props.listeningStats && (
+                <div className="panel-card">
+                  <h3 className="panel-card-title">
+                    <span>Your Listening Stats</span>
+                    <span className="badge ok">{props.userProfile?.display_name || props.listeningStats.display_name}</span>
+                  </h3>
+                  <div className="stats-summary-grid">
+                    <div className="stats-tile">
+                      <strong>{formatListenTime(props.listeningStats.total_listen_seconds)}</strong>
+                      <span>Listen time</span>
+                    </div>
+                    <div className="stats-tile">
+                      <strong>{props.listeningStats.songs_played_count}</strong>
+                      <span>Songs played</span>
+                    </div>
+                  </div>
+                  {props.listeningStats.interests.length > 0 && (
+                    <div className="chip-grid">
+                      {props.listeningStats.interests.slice(0, 8).map((item) => (
+                        <span key={item} className="badge muted">{item}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="panel-card">
               <h3 className="panel-card-title">
                 <span>Sign In &amp; Account</span>
                 <span className={`badge ${props.session.mode === 'supabase' ? 'ok' : SUPABASE_CONFIGURED ? 'muted' : 'warn'}`}>
@@ -1267,6 +1296,7 @@ export function SettingsDrawer(props: Props) {
                 </>
               )}
             </div>
+            </>
           )}
           {/* App Info / About Footer Card — Always visible at bottom of Settings */}
           <div className="panel-card app-info-card">

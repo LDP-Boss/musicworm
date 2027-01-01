@@ -3597,3 +3597,139 @@ html[data-nav-anim='off'] .dock-sliding-pill {
     transition: none !important;
   }
 }
+
+/* ==========================================================================
+   Clean Accent-Tint Synced Lyrics & Plain Fallback (GPU-composited)
+   ========================================================================== */
+.lyrics-panel {
+  --lyrics-accent: var(--bg-accent);
+}
+.lyric-line {
+  will-change: transform, opacity;
+  transition:
+    opacity 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 240ms cubic-bezier(0.32, 0.72, 0, 1),
+    color 200ms ease;
+}
+.lyric-line.active {
+  color: #ffffff;
+  opacity: 1;
+  font-weight: 800;
+  transform: translate3d(4px, 0, 0) scale(1.035);
+  text-shadow: 0 0 22px color-mix(in srgb, var(--lyrics-accent, #7dd3fc) 72%, transparent);
+}
+.fp-single-screen.is-transparent .lyric-line.active {
+  color: var(--text-primary);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--lyrics-accent, var(--bg-accent)) 55%, transparent);
+}
+.lyrics-scroll.is-plain {
+  padding: 18px 20px 44px;
+}
+.plain-lyrics-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plain-lyric-line {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(1.04rem * var(--lyric-scale, 1));
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-primary);
+  opacity: 0.9;
+}
+.plain-lyric-line:first-child {
+  color: var(--lyrics-accent, var(--bg-accent));
+  font-weight: 700;
+}
+.plain-lyric-gap {
+  height: 10px;
+}
+.lyrics-empty-state {
+  color: var(--text-muted);
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+/* ==========================================================================
+   First-Time Welcome Modal & Listening Stats
+   ========================================================================== */
+.welcome-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2500;
+  background: rgba(4, 7, 15, 0.72);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  animation: fadeIn 0.25s ease;
+}
+.welcome-card {
+  width: min(100%, 420px);
+  padding: 26px 24px;
+  border-radius: 28px;
+  background: var(--bg-surface-strong);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  animation: panelReveal 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.welcome-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.welcome-brand img {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  object-fit: cover;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+.welcome-brand h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.28rem;
+}
+.welcome-brand span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.welcome-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.stats-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.stats-tile {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-base) 42%, transparent);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stats-tile strong {
+  font-family: var(--font-display);
+  font-size: 1.24rem;
+  color: var(--bg-accent);
+}
+.stats-tile span {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}

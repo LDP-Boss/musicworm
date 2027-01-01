@@ -1,6 +1,7 @@
 import type { LyricLine, LyricsResponse, Track } from '@have-n/shared';
-import { FALLBACK_CATALOG, FALLBACK_LYRICS } from './catalog.js';
+import { FALLBACK_CATALOG } from './catalog.js';
 import { deduplicateTracks, parseLrc } from './cache.js';
+import { getYtmLyrics } from './innertube.js';
 
 const env = process.env;
 const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
@@ -581,22 +582,33 @@ export async function fetchLastFmSimilar(title: string, artist: string, limit = 
   return (data.similartracks?.track ?? []).map((t) => `${t.name} ${t.artist?.name ?? ''}`.trim());
 }
 
+function plainTextToLines(text: string): LyricLine[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l, idx, arr) => l.length > 0 || (idx > 0 && arr[idx - 1].length > 0))
+    .map((line) => ({ time: -1, text: line }));
+}
+
 export async function fetchLyrics(
   title: string,
   artist: string,
   duration?: number,
   trackId?: string,
+  videoId?: string,
 ): Promise<LyricsResponse> {
-  // 1. Check LRCLIB first (free, time-synced .lrc)
+  const cleanedTitle = cleanMatchTitle(title) || title;
+  const cleanedArtist = cleanMatchArtist(artist.split(',')[0] || artist) || artist;
+  const lrcHeaders = { 'User-Agent': 'OPPlayer/1.2.0 (https://opplayer.vercel.app)' };
+
+  // 1a. LRCLIB exact /api/get (prefer syncedLyrics)
   try {
     const params = new URLSearchParams({
-      track_name: title,
-      artist_name: artist,
+      track_name: cleanedTitle,
+      artist_name: cleanedArtist,
     });
     if (duration && duration > 0) params.set('duration', String(Math.round(duration)));
-    const res = await safeFetch(`https://lrclib.net/api/get?${params.toString()}`, {
-      headers: { 'User-Agent': 'opplayer/1.2.0 (https://opplayer.vercel.app)' },
-    });
+    const res = await safeFetch(`https://lrclib.net/api/get?${params.toString()}`, { headers: lrcHeaders }, 4500, 0);
     if (res.ok) {
       const data = (await res.json()) as {
         syncedLyrics?: string;
@@ -604,95 +616,137 @@ export async function fetchLyrics(
         instrumental?: boolean;
       };
       if (data.syncedLyrics) {
-        return {
-          trackId,
-          title,
-          artist,
-          source: 'lrclib',
-          synced: true,
-          lines: parseLrc(data.syncedLyrics),
-          plainLyrics: data.plainLyrics,
-          instrumental: Boolean(data.instrumental),
-        };
+        const parsed = parseLrc(data.syncedLyrics);
+        if (parsed.length) {
+          return {
+            trackId,
+            title,
+            artist,
+            source: 'lrclib',
+            synced: true,
+            lines: parsed,
+            plainLyrics: data.plainLyrics,
+            instrumental: Boolean(data.instrumental),
+          };
+        }
       }
       if (data.plainLyrics) {
-        const plainLines: LyricLine[] = data.plainLyrics
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .map((text, idx) => ({ time: idx * 6, text }));
         return {
           trackId,
           title,
           artist,
           source: 'lrclib',
           synced: false,
-          lines: plainLines,
+          lines: plainTextToLines(data.plainLyrics),
           plainLyrics: data.plainLyrics,
         };
       }
     }
   } catch {
-    // Fall through to Genius / demo lyrics
+    // Continue to LRCLIB /api/search
   }
 
-  // 2. Genius fallback (search metadata reference if token provided)
-  if (env.GENIUS_ACCESS_TOKEN) {
-    try {
-      const res = await safeFetch(
-        `https://api.genius.com/search?q=${encodeURIComponent(`${title} ${artist}`)}`,
-        { headers: { Authorization: `Bearer ${env.GENIUS_ACCESS_TOKEN}` } },
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          response?: { hits?: Array<{ result?: { full_title?: string; url?: string } }> };
-        };
-        const hit = data.response?.hits?.[0]?.result;
-        if (hit) {
+  // 1b. LRCLIB fuzzy /api/search fallback
+  try {
+    const searchQuery = `${cleanedTitle} ${cleanedArtist}`.trim();
+    const sRes = await safeFetch(
+      `https://lrclib.net/api/search?q=${encodeURIComponent(searchQuery)}`,
+      { headers: lrcHeaders },
+      4500,
+      0,
+    );
+    if (sRes.ok) {
+      const hits = (await sRes.json()) as Array<{
+        syncedLyrics?: string;
+        plainLyrics?: string;
+        duration?: number;
+      }>;
+      if (Array.isArray(hits) && hits.length > 0) {
+        const bestSynced = hits.find((h) => Boolean(h.syncedLyrics));
+        if (bestSynced?.syncedLyrics) {
+          const parsed = parseLrc(bestSynced.syncedLyrics);
+          if (parsed.length) {
+            return {
+              trackId,
+              title,
+              artist,
+              source: 'lrclib',
+              synced: true,
+              lines: parsed,
+              plainLyrics: bestSynced.plainLyrics,
+            };
+          }
+        }
+        const bestPlain = hits.find((h) => Boolean(h.plainLyrics));
+        if (bestPlain?.plainLyrics) {
           return {
             trackId,
             title,
             artist,
-            source: 'genius',
+            source: 'lrclib',
             synced: false,
-            lines: [
-              { time: 0, text: `Genius match: ${hit.full_title ?? title}` },
-              { time: 8, text: `Open full lyrics at ${hit.url ?? 'genius.com'}` },
-            ],
-            plainLyrics: hit.url,
+            lines: plainTextToLines(bestPlain.plainLyrics),
+            plainLyrics: bestPlain.plainLyrics,
+          };
+        }
+      }
+    }
+  } catch {
+    // Continue to YouTube Music InnerTube
+  }
+
+  // 2. YouTube Music InnerTube lyrics using exact playing videoId
+  const exactYtId = videoId || (trackId?.startsWith('yt-') ? trackId.replace(/^yt-/, '') : '');
+  if (exactYtId) {
+    const ytmText = await getYtmLyrics(exactYtId);
+    if (ytmText) {
+      return {
+        trackId,
+        title,
+        artist,
+        source: 'youtube-music',
+        synced: false,
+        lines: plainTextToLines(ytmText),
+        plainLyrics: ytmText,
+      };
+    }
+  }
+
+  // 3. lyrics.ovh final plain-lyrics fallback
+  if (cleanedArtist && cleanedTitle) {
+    try {
+      const ovhRes = await safeFetch(
+        `https://api.lyrics.ovh/v1/${encodeURIComponent(cleanedArtist)}/${encodeURIComponent(cleanedTitle)}`,
+        {},
+        4500,
+        0,
+      );
+      if (ovhRes.ok) {
+        const ovhJson = (await ovhRes.json()) as { lyrics?: string };
+        if (ovhJson.lyrics && ovhJson.lyrics.trim().length > 10) {
+          return {
+            trackId,
+            title,
+            artist,
+            source: 'lyrics-ovh',
+            synced: false,
+            lines: plainTextToLines(ovhJson.lyrics),
+            plainLyrics: ovhJson.lyrics,
           };
         }
       }
     } catch {
-      // Fall through to demo lyrics
+      // Fall through to none
     }
-  }
-
-  // 3. Built-in demo fallback lyrics
-  const preset = trackId && FALLBACK_LYRICS[trackId];
-  if (preset) {
-    return {
-      trackId,
-      title,
-      artist,
-      source: 'demo',
-      synced: true,
-      lines: preset,
-    };
   }
 
   return {
     trackId,
     title,
     artist,
-    source: 'demo',
-    synced: true,
-    lines: [
-      { time: 0, text: `Now playing — ${title}` },
-      { time: 6, text: `Performed by ${artist}` },
-      { time: 14, text: 'Syncing atmosphere with LRCLIB...' },
-      { time: 24, text: 'No time-synced lyrics found yet for this track' },
-      { time: 34, text: 'Enjoy the beat-synced visual sanctuary' },
-    ],
+    source: 'none',
+    synced: false,
+    lines: [],
   };
 }
 

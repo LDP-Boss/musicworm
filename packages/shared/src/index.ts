@@ -42,7 +42,7 @@ export interface LyricsResponse {
   trackId?: string;
   title: string;
   artist: string;
-  source: 'lrclib' | 'genius' | 'demo' | 'none';
+  source: 'lrclib' | 'youtube-music' | 'lyrics-ovh' | 'genius' | 'demo' | 'none';
   synced: boolean;
   lines: LyricLine[];
   plainLyrics?: string;
@@ -50,9 +50,19 @@ export interface LyricsResponse {
   cached?: boolean;
 }
 
+export interface PlaylistSummary {
+  id: string;
+  title: string;
+  author: string;
+  artworkUrl: string;
+  itemCount?: string;
+  externalUrl?: string;
+}
+
 export interface SearchResponse {
   query: string;
   results: Track[];
+  playlists?: PlaylistSummary[];
   sources: Record<TrackSource, number>;
   cached: boolean;
   warnings: string[];

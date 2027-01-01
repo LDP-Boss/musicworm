@@ -1,9 +1,16 @@
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { RadioResponse, SearchResponse, Track, TrackSource } from '@have-n/shared';
+import type { PlaylistSummary, RadioResponse, SearchResponse, Track, TrackSource } from '@have-n/shared';
 import { deduplicateTracks, TtlCache } from './cache.js';
 import { FALLBACK_CATALOG } from './catalog.js';
+import {
+  getYtmAudioStream,
+  getYtmSuggestions,
+  searchYtmPlaylists,
+  searchYtmSongs,
+  warmInnertube,
+} from './innertube.js';
 import {
   buildRadioQueue,
   cleanMatchArtist,
@@ -68,6 +75,7 @@ app.get('/health', (c) => {
     cacheEntries: cache.size,
     supabaseCache: { configured: isSupabaseCacheEnabled(), table: 'public.api_cache' },
     providers: {
+      innertube: { configured: true, library: 'youtubei.js' },
       jiosaavn: { configured: true, base: process.env.JIOSAAVN_API_BASE || 'https://saavn.dev/api' },
       gaana: { configured: Boolean(process.env.GAANA_API_BASE) },
       youtube: { configured: Boolean(process.env.YOUTUBE_API_KEY), musicCategoryId: '10' },
@@ -83,10 +91,41 @@ app.get('/health', (c) => {
   });
 });
 
-// Combined JioSaavn + YouTube search aggregator
+// Fast YouTube Music autocomplete suggestions (cached via L1 + Supabase)
+app.get('/suggestions', async (c) => {
+  const q = (c.req.query('q') || '').trim();
+  if (!q) return c.json({ query: q, suggestions: [], cached: true });
+
+  const cacheKey = `sugg:ytm:${q.toLowerCase()}`;
+  const cached = cache.get<string[]>(cacheKey);
+  if (cached) {
+    c.header('X-Cache', 'HIT');
+    return c.json({ query: q, suggestions: cached, cached: true });
+  }
+  const dbCached = await getSupabaseCache<string[]>(cacheKey);
+  if (Array.isArray(dbCached) && dbCached.length > 0) {
+    cache.set(cacheKey, dbCached, 30 * MINUTE_MS);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ query: q, suggestions: dbCached, cached: true });
+  }
+
+  try {
+    const suggestions = await getYtmSuggestions(q);
+    if (suggestions.length > 0) {
+      cache.set(cacheKey, suggestions, 30 * MINUTE_MS);
+      void setSupabaseCache(cacheKey, suggestions, 6 * HOUR_MS);
+    }
+    c.header('X-Cache', 'MISS');
+    return c.json({ query: q, suggestions, cached: false });
+  } catch (err) {
+    console.warn('[api-router] InnerTube suggestions failed:', (err as Error)?.message);
+    return c.json({ query: q, suggestions: [], cached: false });
+  }
+});
+
+// Combined YouTube Music InnerTube (songs + playlists) + JioSaavn search aggregator
 // - Home / Recommended queries: cached 45m in memory & 60m in Supabase
 // - Search queries: cached 15m in memory & Supabase
-// - Deduplicates concurrent identical requests & gracefully returns stale cache / fallback on HTTP 429
 app.get('/search', async (c) => {
   const start = Date.now();
   const q = (c.req.query('q') || '').trim();
@@ -94,7 +133,7 @@ app.get('/search', async (c) => {
   const isRec = isRecommendationQuery(q);
   const memTtlMs = isRec ? 45 * MINUTE_MS : 15 * MINUTE_MS;
   const dbTtlMs = isRec ? 60 * MINUTE_MS : 15 * MINUTE_MS;
-  const cacheKey = `search:combo:${q.toLowerCase()}:${limit}`;
+  const cacheKey = `search:ytm-v2:${q.toLowerCase()}:${limit}`;
 
   const cached = cache.get<SearchResponse>(cacheKey);
   if (cached) {
@@ -117,6 +156,7 @@ app.get('/search', async (c) => {
   if (!pending) {
     pending = (async (): Promise<SearchResponse> => {
       const allTracks: Track[] = [];
+      let playlists: PlaylistSummary[] = [];
       const sources: Record<TrackSource, number> = {
         jiosaavn: 0,
         gaana: 0,
@@ -127,20 +167,27 @@ app.get('/search', async (c) => {
       };
 
       if (q) {
-        const [jio, yt] = await Promise.allSettled([
-          searchJioSaavn(q, Math.min(12, limit)),
-          searchYouTubeMusic(q, Math.min(8, limit)),
+        const [ytmSongs, ytmPlaylists, jio] = await Promise.allSettled([
+          searchYtmSongs(q, Math.min(14, limit)),
+          isRec ? Promise.resolve([]) : searchYtmPlaylists(q, 6),
+          searchJioSaavn(q, 6),
         ]);
+
+        if (ytmSongs.status === 'fulfilled' && ytmSongs.value.length > 0) {
+          allTracks.push(...ytmSongs.value);
+        } else if (ytmSongs.status === 'rejected') {
+          console.warn('[api-router] InnerTube songs failed:', ytmSongs.reason?.message);
+        }
+
+        if (ytmPlaylists.status === 'fulfilled' && ytmPlaylists.value.length > 0) {
+          playlists = ytmPlaylists.value;
+        }
 
         if (jio.status === 'fulfilled' && jio.value.length > 0) {
           allTracks.push(...jio.value);
         }
-        if (yt.status === 'fulfilled' && yt.value.length > 0) {
-          allTracks.push(...yt.value);
-        }
       }
 
-      // If upstream returned nothing (e.g., JioSaavn 429 + YouTube quota), fall back silently to stale cache / curated list
       if (allTracks.length === 0) {
         const staleMem = cache.getStale<SearchResponse>(cacheKey);
         if (staleMem?.results?.length) {
@@ -151,12 +198,12 @@ app.get('/search', async (c) => {
           cache.set(cacheKey, staleDb, 10 * MINUTE_MS);
           return { ...staleDb, cached: true, warnings: [], latencyMs: Date.now() - start };
         }
-        // Fallback cleanly to curated starter catalog if completely cold
         const starter = FALLBACK_CATALOG.slice(0, Math.min(limit, 8));
         for (const t of starter) sources[t.source] = (sources[t.source] || 0) + 1;
         return {
           query: q,
           results: starter,
+          playlists: [],
           sources,
           cached: true,
           warnings: [],
@@ -172,6 +219,7 @@ app.get('/search', async (c) => {
       const payload: SearchResponse = {
         query: q,
         results,
+        playlists,
         sources,
         cached: false,
         warnings: [],
@@ -210,6 +258,17 @@ app.get('/youtube-music', async (c) => {
     return c.json({ query: q, videoCategoryId: '10', results: dbCached, cached: true });
   }
   try {
+    const ytm = await searchYtmSongs(q, limit);
+    if (ytm.length) {
+      cache.set(cacheKey, ytm, 15 * MINUTE_MS);
+      void setSupabaseCache(cacheKey, ytm, DAY_MS);
+      c.header('X-Cache', 'MISS');
+      return c.json({ query: q, videoCategoryId: '10', results: ytm, cached: false });
+    }
+  } catch (err) {
+    console.warn('[api-router] InnerTube ytm fallback to Data API:', (err as Error).message);
+  }
+  try {
     const results = await searchYouTubeMusic(q, limit);
     if (results.length) {
       cache.set(cacheKey, results, 10 * 60 * 1000);
@@ -238,7 +297,7 @@ app.get('/youtube-music', async (c) => {
 // - JioSaavn tracks resolve ONLY by exact JioSaavn track ID (never cross-search YouTube)
 // - YouTube tracks cache & look up by videoId first, then strict title + artist + duration match
 app.get('/stream', async (c) => {
-  const trackId = c.req.query('id') || '';
+  const trackId = c.req.query('videoId') || c.req.query('id') || '';
   const rawUrl = c.req.query('url') || '';
   const source = (c.req.query('source') || '').toLowerCase();
   const title = (c.req.query('title') || '').trim();
@@ -309,6 +368,29 @@ app.get('/stream', async (c) => {
     cache.set(streamCacheKey, dbCachedStream, 30 * MINUTE_MS);
     c.header('X-Cache', 'HIT-SUPABASE');
     return c.json(dbCachedStream);
+  }
+
+  if (source === 'youtube' || trackId.startsWith('yt-') || c.req.query('videoId')) {
+    // 2a. First try exact InnerTube audio stream locked to this exact videoId
+    if (ytVideoId) {
+      const ytmStream = await getYtmAudioStream(ytVideoId);
+      if (ytmStream?.url) {
+        const directPayload = {
+          trackId: trackId || `yt-${ytVideoId}`,
+          videoId: ytVideoId,
+          resolvedFrom: 'youtube',
+          resolvedSource: 'innertube',
+          mimeType: ytmStream.mimeType,
+          duration: ytmStream.duration || targetDuration,
+          streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(ytmStream.url)}`,
+          corsMode: 'anonymous',
+          acceptRanges: true,
+        };
+        cache.set(streamCacheKey, directPayload, 20 * MINUTE_MS);
+        c.header('X-Cache', 'MISS-INNERTUBE');
+        return c.json(directPayload);
+      }
+    }
   }
 
   if (title && (source === 'youtube' || trackId.startsWith('yt-') || !source)) {
@@ -394,6 +476,7 @@ const ALLOWED_AUDIO_HOSTS = [
   'a10.gaanacdn.com',
   'cdn.gaanacdn.com',
   'p.scdn.co',
+  'googlevideo.com',
 ];
 
 app.get('/proxy/audio', async (c) => {
@@ -447,24 +530,39 @@ app.get('/proxy/audio', async (c) => {
   });
 });
 
-// Time-synced lyrics (LRCLIB -> Genius -> built-in demo)
+// Multi-source lyrics waterfall (Cache -> LRCLIB get/search -> YouTube Music -> lyrics.ovh)
 app.get('/lyrics', async (c) => {
   const title = (c.req.query('track_name') || c.req.query('title') || '').trim();
   const artist = (c.req.query('artist_name') || c.req.query('artist') || '').trim();
   const duration = Number(c.req.query('duration') || 0);
-  const trackId = c.req.query('track_id') || '';
+  const trackId = (c.req.query('track_id') || '').trim();
+  const videoId = (c.req.query('videoId') || (trackId.startsWith('yt-') ? trackId.replace(/^yt-/, '') : '')).trim();
 
-  if (!title) return c.json({ error: 'track_name is required' }, 400);
+  if (!title) return c.json({ error: 'title or track_name is required' }, 400);
 
-  const cacheKey = `lyrics:${title.toLowerCase()}:${artist.toLowerCase()}:${Math.round(duration)}`;
-  const cached = cache.get(cacheKey);
+  const normTitle = cleanMatchTitle(title).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cacheKey = `lyrics:${videoId || normTitle}`;
+
+  const cached = cache.get<Record<string, unknown>>(cacheKey);
   if (cached) {
     c.header('X-Cache', 'HIT');
-    return c.json({ ...(cached as object), cached: true });
+    return c.json({ ...cached, cached: true });
+  }
+  const dbCached = await getSupabaseCache<Record<string, unknown>>(cacheKey);
+  if (dbCached) {
+    cache.set(cacheKey, dbCached, 60 * MINUTE_MS);
+    c.header('X-Cache', 'HIT-SUPABASE');
+    return c.json({ ...dbCached, cached: true });
   }
 
-  const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId);
-  cache.set(cacheKey, lyrics, 60 * 60 * 1000);
+  const lyrics = await fetchLyrics(title, artist || 'Unknown Artist', duration || undefined, trackId, videoId || undefined);
+  const isHit = lyrics.source !== 'none' && lyrics.lines.length > 0;
+  // Cache hits for 7 days; cache negative misses for 6 hours so missing tracks don't spam upstream APIs
+  const memTtl = isHit ? 6 * HOUR_MS : 60 * MINUTE_MS;
+  const dbTtl = isHit ? 7 * DAY_MS : 6 * HOUR_MS;
+  cache.set(cacheKey, lyrics, memTtl);
+  void setSupabaseCache(cacheKey, lyrics, dbTtl);
+
   c.header('X-Cache', 'MISS');
   return c.json({ ...lyrics, cached: false });
 });
@@ -792,7 +890,53 @@ app.notFound((c) => {
   );
 });
 
+// Persistent Device & Listening Analytics Sync (Supabase public.user_analytics)
+app.post('/analytics/sync', async (c) => {
+  const supabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const body = (await c.req.json().catch(() => ({}))) as {
+    device_id?: string;
+    display_name?: string;
+    total_listen_seconds?: number;
+    songs_played_count?: number;
+    interests?: unknown[];
+    last_active_at?: string;
+  };
+
+  if (!body.device_id || !body.display_name) {
+    return c.json({ error: 'device_id and display_name are required' }, 400);
+  }
+  if (!supabaseUrl || !serviceKey) {
+    return c.json({ ok: true, synced: false, note: 'Supabase env not configured' });
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/user_analytics?on_conflict=device_id`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        device_id: body.device_id,
+        display_name: String(body.display_name).slice(0, 64),
+        total_listen_seconds: Math.max(0, Math.round(Number(body.total_listen_seconds || 0))),
+        songs_played_count: Math.max(0, Math.round(Number(body.songs_played_count || 0))),
+        interests: Array.isArray(body.interests) ? body.interests.slice(0, 24) : [],
+        last_active_at: body.last_active_at || new Date().toISOString(),
+      }),
+    });
+    return c.json({ ok: res.ok, synced: res.ok });
+  } catch (err) {
+    console.warn('[api-router] Analytics sync failed:', (err as Error).message);
+    return c.json({ ok: false, synced: false }, 200);
+  }
+});
+
 const port = Number(process.env.PORT || 8787);
+warmInnertube();
 if (isSupabaseCacheEnabled()) {
   const pruneTimer = setInterval(() => void pruneExpiredSupabaseCache(), 6 * HOUR_MS);
   pruneTimer.unref?.();

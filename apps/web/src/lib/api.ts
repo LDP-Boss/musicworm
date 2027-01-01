@@ -259,6 +259,23 @@ export function cleanArtistForLookup(raw: string): string {
     .trim();
 }
 
+export async function fetchSearchSuggestions(
+  query: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const q = query.trim();
+  if (!q) return [];
+  try {
+    const res = await fetchJsonWithLog<{ suggestions?: string[] }>(
+      `/suggestions?q=${encodeURIComponent(q)}`,
+      { signal, timeoutMs: 4000 },
+    );
+    return Array.isArray(res.suggestions) ? res.suggestions : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function resolveTrackStream(track: Track): Promise<Track> {
   const normalized = normalizeTrack(track);
   // Single source of truth: local files and JioSaavn tracks with a direct streamUrl
@@ -272,8 +289,9 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
 
   const cleanedTitle = cleanTrackTitleForLookup(normalized.title);
   const cleanedArtist = cleanArtistForLookup(normalized.artist);
+  const ytVideoId = normalized.source === 'youtube' ? (normalized.sourceId || normalized.id.replace(/^yt-/, '')) : '';
 
-  // Ask backend /stream using exact source + ID first, then title + artist + duration
+  // Ask backend /stream using exact videoId first, then title + artist + duration
   try {
     const params = new URLSearchParams({
       id: normalized.sourceId || normalized.id,
@@ -282,6 +300,7 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
       artist: cleanedArtist,
       duration: normalized.duration > 0 ? String(Math.round(normalized.duration)) : '0',
     });
+    if (ytVideoId) params.set('videoId', ytVideoId);
     const res = await fetchJsonWithLog<{
       streamUrl?: string | null;
       duration?: number;
@@ -314,12 +333,16 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
 
 export async function fetchTrackLyrics(track: Track): Promise<LyricsResponse> {
   try {
+    const ytVideoId = track.source === 'youtube' ? (track.sourceId || track.id.replace(/^yt-/, '')) : '';
     const params = new URLSearchParams({
+      title: track.title,
+      artist: track.artist,
       track_name: track.title,
       artist_name: track.artist,
       duration: String(Math.round(track.duration)),
       track_id: track.id,
     });
+    if (ytVideoId) params.set('videoId', ytVideoId);
     const res = await fetchJsonWithLog<LyricsResponse>(`/lyrics?${params.toString()}`);
     if (res.source === 'demo') {
       return {

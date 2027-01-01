@@ -76,6 +76,21 @@ alter table public.api_cache enable row level security;
 
 Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on Render (`services/api-router`). The router checks L1 in-memory cache first, then L2 Supabase `api_cache`, and falls back seamlessly if unconfigured.
 
+### Device & Listening Stats (`public.user_analytics`)
+Run `supabase/migrations/20270101_user_analytics.sql` in your Supabase SQL Editor to persist device IDs, display names, listening time, song counts, and top interests:
+
+```sql
+create table if not exists public.user_analytics (
+  device_id text primary key,
+  display_name text not null,
+  total_listen_seconds bigint not null default 0,
+  songs_played_count integer not null default 0,
+  interests jsonb not null default '[]'::jsonb,
+  last_active_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+```
+
 ### Frontend (`apps/web`)
 - `VITE_API_BASE_URL` (e.g. `https://musicworm.onrender.com`)
 - `VITE_SUPABASE_URL`

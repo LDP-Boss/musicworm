@@ -134,3 +134,17 @@ create table if not exists public.api_cache (
 
 create index if not exists idx_api_cache_expires_at on public.api_cache (expires_at);
 alter table public.api_cache enable row level security;
+
+-- Device & listening analytics (synced via api-router using service role key)
+create table if not exists public.user_analytics (
+  device_id text primary key,
+  display_name text not null,
+  total_listen_seconds bigint not null default 0,
+  songs_played_count integer not null default 0,
+  interests jsonb not null default '[]'::jsonb,
+  last_active_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_analytics_last_active on public.user_analytics (last_active_at desc);
+alter table public.user_analytics enable row level security;

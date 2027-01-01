@@ -1,8 +1,8 @@
-const CACHE_NAME = 'opplayer-shell-v5';
+const CACHE_NAME = 'opplayer-shell-v6';
 const STATIC_ASSETS = ['/manifest.webmanifest', '/icon-192x192.png', '/icon-512x512.png', '/favicon-32x32.png'];
 
 self.addEventListener('install', (event) => {
-  // Do NOT call skipWaiting() automatically so active playback is never interrupted.
+  // Download silently in the background; never force skipWaiting() during active playback.
   event.waitUntil(
     caches
       .open(CACHE_NAME)
@@ -13,7 +13,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   // Only delete outdated opplayer app-shell caches.
-  // NEVER touch IndexedDB or localStorage (likes, playlists, downloads, progress, settings).
+  // NEVER wipe IndexedDB, localStorage, or cookies (likes, playlists, profile, stats, downloads).
   event.waitUntil(
     caches
       .keys()
@@ -52,7 +52,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. NETWORK-FIRST for index.html / navigation requests so deploys always fetch the latest chunk manifest.
+  // 1. NETWORK-FIRST for index.html / navigation requests so updates load cleanly with zero white screens.
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/index.html')) {
     event.respondWith(
       fetch(request)
@@ -68,7 +68,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. CACHE-FIRST strictly for hashed immutable assets (/assets/*), icons, and fonts.
+  // 2. CACHE-FIRST for hashed immutable static assets (/assets/*), icons, and fonts.
   const isImmutableAsset =
     url.pathname.startsWith('/assets/') ||
     url.pathname.endsWith('.png') ||

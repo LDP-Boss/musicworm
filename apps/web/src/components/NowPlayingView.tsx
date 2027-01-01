@@ -470,6 +470,7 @@ export function NowPlayingView(props: Props) {
       style={{
         ['--fp-c1' as string]: glowPrimary,
         ['--fp-c2' as string]: glowSecondary,
+        ['--lyrics-accent' as string]: glowPrimary,
       }}
       aria-label="Fullscreen Player"
     >

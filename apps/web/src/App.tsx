@@ -46,6 +46,16 @@ import { NeonProgressLine } from './components/NeonProgressLine';
 import { NowPlayingView } from './components/NowPlayingView';
 import { ParticleCanvas } from './components/ParticleCanvas';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
+import { WelcomeModal } from './components/WelcomeModal';
+import {
+  type ListeningStats,
+  loadListeningStats,
+  loadUserProfile,
+  recordListeningSeconds,
+  recordSongPlayCompleted,
+  saveUserProfile,
+  type UserProfile,
+} from './lib/analytics';
 import { EQ_PRESETS } from './data/catalog';
 import { DEFAULT_THEME_ID, normalizeThemeId } from './data/themes';
 import {
@@ -291,6 +301,11 @@ export default function App() {
   const [repeat, setRepeat] = useState<boolean>(() => initState?.repeat ?? false);
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
+  const [listeningStats, setListeningStats] = useState<ListeningStats>(() => loadListeningStats());
+  const countedTrackIdsRef = useRef<Set<string>>(new Set());
+  const trackListenSecRef = useRef<number>(0);
+  const lastTrackedIdRef = useRef<string | null>(null);
   const [installPromptEvent, setInstallPromptEvent] = useState<
     (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }) | null
   >(null);
@@ -451,6 +466,45 @@ export default function App() {
       if (interval !== null) clearInterval(interval);
     };
   }, [persistPlaybackState, isPlaying]);
+
+  // Persistent Listening Analytics: increment total_listen_seconds every 10s while playing
+  // and songs_played_count once per track after 15s of playback.
+  useEffect(() => {
+    if (currentTrack?.id !== lastTrackedIdRef.current) {
+      lastTrackedIdRef.current = currentTrack?.id ?? null;
+      trackListenSecRef.current = 0;
+    }
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) return;
+    const timer = window.setInterval(() => {
+      trackListenSecRef.current += 10;
+      const updated = recordListeningSeconds(10);
+      setListeningStats(updated);
+      if (trackListenSecRef.current >= 15 && !countedTrackIdsRef.current.has(currentTrack.id)) {
+        countedTrackIdsRef.current.add(currentTrack.id);
+        const afterSong = recordSongPlayCompleted(currentTrack);
+        setListeningStats(afterSong);
+      }
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [isPlaying, currentTrack]);
+
+  // Silent automatic Service Worker update: apply cleanly on next pause / idle (never interrupt audio!)
+  useEffect(() => {
+    if (!waitingWorker || isPlaying) return;
+    const timer = window.setTimeout(() => {
+      persistPlaybackState();
+      navigator.serviceWorker?.addEventListener(
+        'controllerchange',
+        () => window.location.reload(),
+        { once: true },
+      );
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [waitingWorker, isPlaying, persistPlaybackState]);
 
   // Preload next track quietly shortly after current track starts playing
   useEffect(() => {
@@ -956,6 +1010,10 @@ export default function App() {
   useEffect(() => {
     audioEngine.setOnEnded(() => {
       consecutiveSkipsRef.current = 0;
+      if (currentTrack && !countedTrackIdsRef.current.has(currentTrack.id)) {
+        countedTrackIdsRef.current.add(currentTrack.id);
+        setListeningStats(recordSongPlayCompleted(currentTrack));
+      }
       if (sleepAtEndOfTrackRef.current) {
         sleepAtEndOfTrackRef.current = false;
         setSleepTimerLabel(null);
@@ -1903,6 +1961,8 @@ export default function App() {
         downloads={downloads}
         services={services}
         session={session}
+        userProfile={userProfile}
+        listeningStats={listeningStats}
         roomCode={roomCode}
         roomStatus={roomStatus}
         participants={participants}
@@ -2013,7 +2073,7 @@ export default function App() {
       {/* Non-Disruptive Service Worker Update Banner */}
       {waitingWorker && !updateBannerDismissed && (
         <div className="update-banner" role="status" aria-live="polite">
-          <span>New update available</span>
+          <span>{isPlaying ? 'Update ready — applies on next pause' : 'Applying update...'}</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
@@ -2023,24 +2083,20 @@ export default function App() {
             >
               Later
             </button>
-            <button
-              type="button"
-              className="pill-btn accent"
-              style={{ height: 28, padding: '0 12px', fontSize: '0.72rem' }}
-              onClick={() => {
-                persistPlaybackState();
-                navigator.serviceWorker.addEventListener(
-                  'controllerchange',
-                  () => window.location.reload(),
-                  { once: true },
-                );
-                waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-              }}
-            >
-              Update now
-            </button>
           </div>
         </div>
+      )}
+
+      {/* First-Time Onboarding Modal (only shown when no opplayer_profile exists) */}
+      {!userProfile && !isNotFound && (
+        <WelcomeModal
+          onComplete={(displayName, interests) => {
+            const saved = saveUserProfile(displayName, interests);
+            setUserProfile(saved);
+            setListeningStats(loadListeningStats(saved));
+            showVolumeToast(`Welcome, ${saved.display_name}!`);
+          }}
+        />
       )}
 
       <ErrorModal error={activeError} onClose={() => setActiveError(null)} />
