@@ -296,6 +296,7 @@ export default function App() {
     return Math.max(0, Math.min(initState.queue.length - 1, initState.queueIndex));
   });
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState<number>(() => initState?.currentTime ?? 0);
   const [volume, setVolume] = useState<number>(() => (initState?.isMuted ? 0 : initState?.volume ?? 0.78));
   const [prevVolume, setPrevVolume] = useState<number>(() => initState?.volume ?? 0.78);
@@ -762,6 +763,15 @@ export default function App() {
     [autoplayRadio, queue, recentlyPlayed, youtubeSeeds],
   );
 
+  const showVolumeToast = useCallback((label: string) => {
+    setVolumeToast(label);
+    if (volumeToastTimerRef.current !== null) clearTimeout(volumeToastTimerRef.current);
+    volumeToastTimerRef.current = window.setTimeout(() => {
+      setVolumeToast(null);
+      volumeToastTimerRef.current = null;
+    }, 1300);
+  }, []);
+
   const playTrackNow = useCallback(
     (track: Track, startRadio = false) => {
       const reqId = ++playRequestRef.current;
@@ -786,19 +796,23 @@ export default function App() {
       };
 
       if (prepared.streamUrl || prepared.source === 'local' || prepared.playbackMode === 'youtube-iframe') {
-        audioEngine.stopAndReset();
+        setIsLoading(true);
         startPlayback(prepared);
       } else {
-        // Immediately stop & clear stale audio so the previous song never keeps playing under new artwork
+        // Immediately stop & clear stale audio ONLY if switching to a genuinely different track
         streamAbortRef.current?.abort();
         const controller = new AbortController();
         streamAbortRef.current = controller;
-        audioEngine.stopAndReset();
-        setIsPlaying(false);
+        setIsLoading(true);
+        if (currentTrack?.id !== prepared.id) {
+          audioEngine.stopAndReset();
+          setIsPlaying(false);
+        }
         void resolveTrackStream(prepared, controller.signal)
           .then((resolved) => {
             if (reqId !== playRequestRef.current || controller.signal.aborted) return;
             if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
+              setIsLoading(false);
               showVolumeToast(`Couldn't load this track from ${prepared.source}`);
               consecutiveSkipsRef.current += 1;
               if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
@@ -817,6 +831,7 @@ export default function App() {
           .catch((err) => {
             // Silently ignore aborted requests from switching tracks or re-renders
             if (isAbortError(err) || controller.signal.aborted) return;
+            if (reqId === playRequestRef.current) setIsLoading(false);
             showVolumeToast(`Couldn't load this track from ${prepared.source}`);
           });
       }
@@ -845,16 +860,23 @@ export default function App() {
       };
 
       if (first.streamUrl || first.source === 'local' || first.playbackMode === 'youtube-iframe') {
+        setIsLoading(true);
         start(first);
       } else {
+        setIsLoading(true);
         setIsPlaying(false);
         void resolveTrackStream(first)
           .then((resolved) => {
+            if (reqId !== playRequestRef.current) return;
             if (resolved.streamUrl || resolved.playbackMode === 'youtube-iframe') {
               start(resolved);
+            } else {
+              setIsLoading(false);
             }
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (reqId === playRequestRef.current) setIsLoading(false);
+          });
       }
     },
     [broadcastRoomState, recordRecentlyPlayed],
@@ -881,18 +903,22 @@ export default function App() {
       };
 
       if (prepared.streamUrl || prepared.source === 'local' || prepared.playbackMode === 'youtube-iframe') {
-        audioEngine.stopAndReset();
+        setIsLoading(true);
         start(prepared);
       } else {
         streamAbortRef.current?.abort();
         const controller = new AbortController();
         streamAbortRef.current = controller;
-        audioEngine.stopAndReset();
-        setIsPlaying(false);
+        setIsLoading(true);
+        if (currentTrack?.id !== prepared.id) {
+          audioEngine.stopAndReset();
+          setIsPlaying(false);
+        }
         void resolveTrackStream(prepared, controller.signal)
           .then((resolved) => {
             if (reqId !== playRequestRef.current || controller.signal.aborted) return;
             if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
+              setIsLoading(false);
               showVolumeToast(`Couldn't load this track from ${prepared.source}`);
               consecutiveSkipsRef.current += 1;
               if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
@@ -907,6 +933,7 @@ export default function App() {
           })
           .catch((err) => {
             if (isAbortError(err) || controller.signal.aborted) return;
+            if (reqId === playRequestRef.current) setIsLoading(false);
             showVolumeToast(`Couldn't load this track from ${prepared.source}`);
           });
       }
@@ -941,41 +968,45 @@ export default function App() {
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
+      setIsLoading(false);
       persistPlaybackState(audioEngine.getCurrentTime());
       broadcastRoomState(currentTrack, false, audioEngine.getCurrentTime());
     } else {
       const resumeAt = audioEngine.getCurrentTime() || currentTime || 0;
+      const rawId = (currentTrack.sourceId || currentTrack.id).replace(/^(yt-|jio-|js-)/, '').trim();
       const startNow = (resolved: Track) => {
         audioEngine.loadTrack(resolved, true, resumeAt);
-        setIsPlaying(audioEngine.getIsPlaying());
-        broadcastRoomState(resolved, audioEngine.getIsPlaying(), resumeAt);
+        setIsPlaying(true);
+        broadcastRoomState(resolved, true, resumeAt);
       };
       if (
         !currentTrack.streamUrl &&
         currentTrack.source !== 'local' &&
         currentTrack.playbackMode !== 'youtube-iframe'
       ) {
+        setIsLoading(true);
         void resolveTrackStream(currentTrack)
           .then((resolved) => {
             if (!resolved.streamUrl && resolved.playbackMode !== 'youtube-iframe') {
+              setIsLoading(false);
               showVolumeToast(`Couldn't load this track from ${currentTrack.source}`);
               return;
             }
             setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
             startNow(resolved);
           })
-          .catch(() => undefined);
-      } else {
+          .catch(() => setIsLoading(false));
+      } else if (audioEngine.getLoadedSourceId() === rawId) {
+        // Already loaded — resume in place without reloading or restarting from 0
         audioEngine.play();
-        if (!audioEngine.getIsPlaying()) {
-          startNow(currentTrack);
-        } else {
-          setIsPlaying(true);
-          broadcastRoomState(currentTrack, true, resumeAt);
-        }
+        setIsPlaying(true);
+        broadcastRoomState(currentTrack, true, resumeAt);
+      } else {
+        setIsLoading(true);
+        startNow(currentTrack);
       }
     }
-  }, [currentTrack, isPlaying, currentTime, broadcastRoomState, persistPlaybackState]);
+  }, [currentTrack, isPlaying, currentTime, broadcastRoomState, persistPlaybackState, showVolumeToast]);
 
   const handleSeek = useCallback(
     (sec: number) => {
@@ -1060,16 +1091,10 @@ export default function App() {
     }
   }, [currentTrack, currentTime, isPlaying]);
 
-  const showVolumeToast = useCallback((label: string) => {
-    setVolumeToast(label);
-    if (volumeToastTimerRef.current !== null) clearTimeout(volumeToastTimerRef.current);
-    volumeToastTimerRef.current = window.setTimeout(() => {
-      setVolumeToast(null);
-      volumeToastTimerRef.current = null;
-    }, 1300);
-  }, []);
-
   useEffect(() => {
+    audioEngine.setOnLoadingChange((loading) => {
+      setIsLoading(loading);
+    });
     audioEngine.setOnStateChange((playing) => {
       setIsPlaying(playing);
     });
@@ -1700,6 +1725,7 @@ export default function App() {
                 queue={queue}
                 queueIndex={queueIndex}
                 isPlaying={isPlaying}
+                isLoading={isLoading}
                 currentTime={currentTime}
                 durationSec={audioEngine.getDuration() || currentTrack?.duration || 0}
                 volume={volume}
@@ -1821,16 +1847,23 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="play-btn"
+                  className={`play-btn ${isLoading ? 'is-loading' : ''}`}
+                  aria-busy={isLoading}
                   onClick={(e) => {
                     e.stopPropagation();
                     hapticMedium();
                     togglePlay();
                   }}
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
-                  title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                  aria-label={isLoading ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
+                  title={isLoading ? 'Buffering...' : isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                 >
-                  {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />}
+                  {isLoading ? (
+                    <Loader2 size={18} className="spin-icon" />
+                  ) : isPlaying ? (
+                    <Pause size={18} fill="currentColor" />
+                  ) : (
+                    <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+                  )}
                 </button>
                 <button
                   type="button"

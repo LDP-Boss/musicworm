@@ -29,12 +29,17 @@ class OpplayerAudioEngine {
 
   private currentTrack: Track | null = null;
   private activeBackend: 'html5' | 'youtube-iframe' = 'html5';
+  private activeLoadedSourceId: string | null = null;
+  private activeLoadedUrl: string | null = null;
   private isPlaying = false;
+  private isLoading = false;
+  private pendingAutoPlay = false;
   private volume = 0.78;
   private lastVibrateMs = 0;
   private rollingBassAvg = 0;
   private onEndedCb: (() => void) | null = null;
   private onStateChangeCb: ((playing: boolean) => void) | null = null;
+  private onLoadingChangeCb: ((loading: boolean) => void) | null = null;
   private onPlaybackError: ((track: Track, reason: string) => void) | null = null;
   private ytPhase = 0;
   private eqSettings: EqualizerSettings = {
@@ -101,11 +106,41 @@ class OpplayerAudioEngine {
     }
   }
 
+  private setLoading(next: boolean): void {
+    if (this.isLoading === next) return;
+    this.isLoading = next;
+    this.onLoadingChangeCb?.(next);
+  }
+
+  public getIsLoading(): boolean {
+    if (this.activeBackend === 'youtube-iframe') return youtubeIFrame.getIsLoading();
+    return this.isLoading;
+  }
+
+  public getLoadedSourceId(): string | null {
+    if (this.activeBackend === 'youtube-iframe') return youtubeIFrame.getLoadedVideoId();
+    return this.activeLoadedSourceId;
+  }
+
   private getMediaElement(): HTMLAudioElement {
     if (!this.mediaEl) {
       const el = document.createElement('audio');
       el.crossOrigin = 'anonymous';
       el.preload = 'auto';
+
+      el.addEventListener('loadstart', () => {
+        if (this.activeBackend !== 'html5' || !el.getAttribute('src')) return;
+        this.setLoading(true);
+      });
+      el.addEventListener('waiting', () => {
+        if (this.activeBackend !== 'html5') return;
+        // Transient buffering: show spinner, NEVER reset currentTime
+        this.setLoading(true);
+      });
+      el.addEventListener('stalled', () => {
+        if (this.activeBackend !== 'html5') return;
+        this.setLoading(true);
+      });
       el.addEventListener('loadedmetadata', () => {
         if (this.pendingSeekSec !== null) {
           const dur = el.duration;
@@ -120,6 +155,72 @@ class OpplayerAudioEngine {
           this.pendingSeekSec = null;
         }
       });
+      el.addEventListener('canplay', () => {
+        if (this.activeBackend !== 'html5') return;
+        if (this.pendingSeekSec !== null) {
+          const dur = el.duration;
+          const clamped = Number.isFinite(dur) && dur > 0
+            ? Math.max(0, Math.min(dur, this.pendingSeekSec))
+            : Math.max(0, this.pendingSeekSec);
+          try {
+            el.currentTime = clamped;
+          } catch {
+            // ignore
+          }
+          this.pendingSeekSec = null;
+        }
+        if (this.pendingAutoPlay) {
+          this.pendingAutoPlay = false;
+          this.resumeOnUserGesture();
+          this.attachMediaElementToGraph();
+          void el.play().catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            this.isPlaying = false;
+            this.setLoading(false);
+            this.onStateChangeCb?.(false);
+            if (this.currentTrack) {
+              this.onPlaybackError?.(
+                this.currentTrack,
+                err instanceof Error ? err.message : 'Unable to autoplay stream',
+              );
+            }
+          });
+        }
+        this.setLoading(false);
+      });
+      el.addEventListener('playing', () => {
+        if (this.activeBackend !== 'html5') return;
+        this.pendingAutoPlay = false;
+        this.isPlaying = true;
+        this.setLoading(false);
+        this.onStateChangeCb?.(true);
+      });
+      el.addEventListener('pause', () => {
+        if (this.activeBackend !== 'html5') return;
+        this.setLoading(false);
+        if (!this.pendingAutoPlay) {
+          this.isPlaying = false;
+          this.onStateChangeCb?.(false);
+        }
+      });
+      el.addEventListener('ended', () => {
+        if (this.activeBackend !== 'html5') return;
+        this.pendingAutoPlay = false;
+        this.isPlaying = false;
+        this.setLoading(false);
+        this.onStateChangeCb?.(false);
+      });
+      el.addEventListener('error', () => {
+        if (this.activeBackend !== 'html5' || !el.getAttribute('src')) return;
+        this.pendingAutoPlay = false;
+        this.isPlaying = false;
+        this.setLoading(false);
+        this.onStateChangeCb?.(false);
+        if (this.currentTrack) {
+          this.onPlaybackError?.(this.currentTrack, 'Audio stream failed to load');
+        }
+      });
+
       this.mediaEl = el;
     }
     return this.mediaEl;
@@ -165,6 +266,14 @@ class OpplayerAudioEngine {
     });
   }
 
+  public setOnLoadingChange(cb: (loading: boolean) => void) {
+    this.onLoadingChangeCb = cb;
+    youtubeIFrame.setOnLoadingChange((loading) => {
+      if (this.activeBackend !== 'youtube-iframe') return;
+      this.setLoading(loading);
+    });
+  }
+
   public setOnStateChange(cb: (playing: boolean) => void) {
     this.onStateChangeCb = cb;
     youtubeIFrame.setOnStateChange((playing) => {
@@ -175,6 +284,8 @@ class OpplayerAudioEngine {
     youtubeIFrame.setOnError((code) => {
       if (this.activeBackend !== 'youtube-iframe') return;
       this.isPlaying = false;
+      this.pendingAutoPlay = false;
+      this.setLoading(false);
       this.onStateChangeCb?.(false);
       if (this.currentTrack) {
         this.onPlaybackError?.(this.currentTrack, `YouTube IFrame player error ${code}`);
@@ -241,21 +352,31 @@ class OpplayerAudioEngine {
   }
 
   public loadYouTubeIFrame(track: Track, autoPlay = true, initialTimeSec = 0) {
+    const videoId = (track.sourceId || track.id).replace(/^yt-/, '').trim();
     if (this.crossfadeTimer !== null) {
       clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
     }
-    const el = this.getMediaElement();
-    el.pause();
-    el.removeAttribute('src');
-    el.load();
+
+    // Switching from HTML5 audio — cleanly clear it without firing spurious error
+    if (this.activeBackend === 'html5') {
+      const el = this.getMediaElement();
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
 
     this.activeBackend = 'youtube-iframe';
+    this.activeLoadedSourceId = videoId;
+    this.activeLoadedUrl = null;
     this.currentTrack = track;
     this.pendingSeekSec = null;
+    this.pendingAutoPlay = autoPlay;
     this.isPlaying = autoPlay;
+    if (autoPlay && youtubeIFrame.getLoadedVideoId() !== videoId) {
+      this.setLoading(true);
+    }
 
-    const videoId = (track.sourceId || track.id).replace(/^yt-/, '').trim();
     youtubeIFrame.setVolume(this.volume);
     youtubeIFrame.loadVideo(videoId, autoPlay, initialTimeSec);
   }
@@ -306,10 +427,14 @@ class OpplayerAudioEngine {
   private loadTrackImmediate(track: Track, autoPlay: boolean, fadeIn: boolean, initialTimeSec = 0) {
     this.currentTrack = track;
     const resolvedUrl = normalizeStreamUrl(track.streamUrl);
+    const nextSourceId = (track.sourceId || track.id).replace(/^(yt-|jio-|js-)/, '').trim();
     const el = this.getMediaElement();
-    this.pendingSeekSec = initialTimeSec > 0 ? initialTimeSec : null;
 
     if (!resolvedUrl) {
+      this.activeLoadedSourceId = null;
+      this.activeLoadedUrl = null;
+      this.pendingAutoPlay = false;
+      this.setLoading(false);
       el.pause();
       el.removeAttribute('src');
       el.load();
@@ -320,7 +445,54 @@ class OpplayerAudioEngine {
       return;
     }
 
-    // Always hard-clear the previous audio src before binding the new track so a stale song never plays
+    // CRITICAL: Guard against reloading the same track while it is already loaded/playing
+    if (
+      this.activeBackend === 'html5' &&
+      this.activeLoadedSourceId === nextSourceId &&
+      this.activeLoadedUrl === resolvedUrl &&
+      Boolean(el.getAttribute('src'))
+    ) {
+      if (initialTimeSec > 0 && Math.abs((el.currentTime || 0) - initialTimeSec) > 1.5) {
+        try {
+          el.currentTime = initialTimeSec;
+        } catch {
+          this.pendingSeekSec = initialTimeSec;
+        }
+      }
+      if (autoPlay) {
+        this.pendingAutoPlay = true;
+        this.attachMediaElementToGraph();
+        this.resumeOnUserGesture();
+        if (fadeIn) this.applyFadeIn();
+        if (el.readyState < 3) this.setLoading(true);
+        this.isPlaying = true;
+        if (el.paused) {
+          void el.play().catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (err instanceof DOMException && err.name === 'NotAllowedError') {
+              this.setLoading(false);
+              return;
+            }
+            this.isPlaying = false;
+            this.setLoading(false);
+          });
+        }
+      } else {
+        this.pendingAutoPlay = false;
+        this.setLoading(false);
+        el.pause();
+        this.isPlaying = false;
+      }
+      return;
+    }
+
+    this.pendingSeekSec = initialTimeSec > 0 ? initialTimeSec : null;
+    this.activeLoadedSourceId = nextSourceId;
+    this.activeLoadedUrl = resolvedUrl;
+    this.pendingAutoPlay = autoPlay;
+    this.setLoading(autoPlay);
+
+    // Hard-clear previous audio src ONLY when switching to a genuinely different track
     el.pause();
     el.removeAttribute('src');
     el.load();
@@ -336,12 +508,22 @@ class OpplayerAudioEngine {
       void el.play().catch((err: unknown) => {
         // Ignore AbortError silently when user switches tracks rapidly
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        // Wait for canplay listener to retry automatically if stream isn't buffered yet
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          this.setLoading(false);
+          this.isPlaying = false;
+          this.pendingAutoPlay = false;
+          return;
+        }
+        if (el.readyState < 3 && this.pendingAutoPlay) return;
         this.isPlaying = false;
+        this.setLoading(false);
         const msg = err instanceof Error ? err.message : 'Unable to play stream';
         this.onPlaybackError?.(track, msg);
       });
     } else {
       this.isPlaying = false;
+      this.setLoading(false);
     }
   }
 
@@ -352,6 +534,10 @@ class OpplayerAudioEngine {
     }
     youtubeIFrame.stop();
     this.activeBackend = 'html5';
+    this.activeLoadedSourceId = null;
+    this.activeLoadedUrl = null;
+    this.pendingAutoPlay = false;
+    this.setLoading(false);
     const el = this.getMediaElement();
     el.pause();
     el.removeAttribute('src');
@@ -363,17 +549,24 @@ class OpplayerAudioEngine {
   public play() {
     if (!this.currentTrack) return;
     if (this.activeBackend === 'youtube-iframe') {
+      this.pendingAutoPlay = true;
       this.isPlaying = true;
       youtubeIFrame.play();
       return;
     }
     if (!this.currentTrack.streamUrl) return;
+    const el = this.getMediaElement();
     this.resumeOnUserGesture();
     this.attachMediaElementToGraph();
+    this.pendingAutoPlay = true;
     this.isPlaying = true;
-    void this.getMediaElement().play().catch((err: unknown) => {
+    if (el.readyState < 3) this.setLoading(true);
+    void el.play().catch((err: unknown) => {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (el.readyState < 3 && this.pendingAutoPlay) return;
+      this.pendingAutoPlay = false;
       this.isPlaying = false;
+      this.setLoading(false);
       if (this.currentTrack) {
         this.onPlaybackError?.(
           this.currentTrack,
@@ -384,7 +577,9 @@ class OpplayerAudioEngine {
   }
 
   public pause() {
-    if (!this.isPlaying) return;
+    this.pendingAutoPlay = false;
+    this.setLoading(false);
+    if (!this.isPlaying && this.activeBackend === 'html5' && this.getMediaElement().paused) return;
     if (this.activeBackend === 'youtube-iframe') {
       youtubeIFrame.pause();
       this.isPlaying = false;

@@ -48,6 +48,7 @@ interface Props {
   queue: Track[];
   queueIndex: number;
   isPlaying: boolean;
+  isLoading?: boolean;
   currentTime: number;
   durationSec?: number;
   volume: number;
@@ -99,6 +100,7 @@ export function NowPlayingView(props: Props) {
     queue,
     queueIndex,
     isPlaying,
+    isLoading = false,
     currentTime,
     volume,
     isFav,
@@ -725,14 +727,17 @@ export function NowPlayingView(props: Props) {
             </button>
             <button
               type="button"
-              className="fp-transport-btn play"
+              className={`fp-transport-btn play ${isLoading ? 'is-loading' : ''}`}
+              aria-busy={isLoading}
               onClick={() => {
                 hapticMedium();
                 props.onTogglePlay();
               }}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-label={isLoading ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
             >
-              {isPlaying ? (
+              {isLoading ? (
+                <Loader2 size={40} className="spin-icon" />
+              ) : isPlaying ? (
                 <Pause size={44} fill="currentColor" />
               ) : (
                 <Play size={44} fill="currentColor" style={{ marginLeft: 4 }} />

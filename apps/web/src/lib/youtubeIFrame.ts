@@ -59,13 +59,17 @@ class YouTubeIFrameController {
   private ready = false;
   private initPromise: Promise<YTPlayerInstance> | null = null;
   private currentVideoId: string | null = null;
+  private activeLoadedVideoId: string | null = null;
+  private pendingAutoPlay = false;
   private active = false;
   private isPlaying = false;
+  private isLoading = false;
   private volume = 0.78;
   private pendingStartSec = 0;
 
   private onEndedCb: (() => void) | null = null;
   private onStateChangeCb: ((playing: boolean) => void) | null = null;
+  private onLoadingChangeCb: ((loading: boolean) => void) | null = null;
   private onErrorCb: ((code: number) => void) | null = null;
 
   public setOnEnded(cb: () => void) {
@@ -76,8 +80,26 @@ class YouTubeIFrameController {
     this.onStateChangeCb = cb;
   }
 
+  public setOnLoadingChange(cb: (loading: boolean) => void) {
+    this.onLoadingChangeCb = cb;
+  }
+
   public setOnError(cb: (code: number) => void) {
     this.onErrorCb = cb;
+  }
+
+  private setLoading(next: boolean) {
+    if (this.isLoading === next) return;
+    this.isLoading = next;
+    this.onLoadingChangeCb?.(next);
+  }
+
+  public getIsLoading(): boolean {
+    return this.active && this.isLoading;
+  }
+
+  public getLoadedVideoId(): string | null {
+    return this.active ? this.activeLoadedVideoId : null;
   }
 
   private ensureHostElement(): HTMLElement {
@@ -162,6 +184,17 @@ class YouTubeIFrameController {
               this.ready = true;
               try {
                 player.setVolume(Math.round(this.volume * 100));
+                if (this.volume === 0) player.mute();
+                else player.unMute();
+                // Trigger autoplay immediately on ready if a video load is already pending
+                if (this.active && this.currentVideoId && this.pendingAutoPlay) {
+                  player.loadVideoById({
+                    videoId: this.currentVideoId,
+                    startSeconds: this.pendingStartSec,
+                  });
+                  player.playVideo();
+                  this.pendingStartSec = 0;
+                }
               } catch {
                 // ignore
               }
@@ -172,21 +205,39 @@ class YouTubeIFrameController {
               const S = YT.PlayerState;
               if (e.data === S.PLAYING) {
                 this.isPlaying = true;
+                this.pendingAutoPlay = false;
+                this.setLoading(false);
                 this.onStateChangeCb?.(true);
               } else if (e.data === S.PAUSED) {
                 this.isPlaying = false;
+                this.setLoading(false);
                 this.onStateChangeCb?.(false);
               } else if (e.data === S.ENDED) {
                 this.isPlaying = false;
+                this.pendingAutoPlay = false;
+                this.setLoading(false);
                 this.onStateChangeCb?.(false);
                 this.onEndedCb?.();
               } else if (e.data === S.BUFFERING) {
-                // keep current intended play state during buffering
+                // Show loading spinner while buffering; never reset currentTime
+                this.setLoading(true);
+              } else if (e.data === S.CUED) {
+                if (this.pendingAutoPlay) {
+                  try {
+                    player.playVideo();
+                  } catch {
+                    // ignore
+                  }
+                } else {
+                  this.setLoading(false);
+                }
               }
             },
             onError: (e) => {
               if (!this.active) return;
               this.isPlaying = false;
+              this.pendingAutoPlay = false;
+              this.setLoading(false);
               this.onStateChangeCb?.(false);
               this.onErrorCb?.(e.data);
             },
@@ -208,14 +259,35 @@ class YouTubeIFrameController {
   public loadVideo(videoId: string, autoPlay: boolean, startSeconds = 0): void {
     const cleanId = videoId.replace(/^yt-/, '').trim();
     if (!cleanId) {
+      this.setLoading(false);
       this.onErrorCb?.(2);
+      return;
+    }
+
+    // Prevent mid-song restart if this exact videoId is already loaded in the IFrame player
+    if (this.active && this.activeLoadedVideoId === cleanId && this.player && this.ready) {
+      this.pendingAutoPlay = autoPlay;
+      try {
+        if (startSeconds > 0 && Math.abs(this.getCurrentTime() - startSeconds) > 1.5) {
+          this.player.seekTo(startSeconds, true);
+        }
+        if (autoPlay) {
+          this.isPlaying = true;
+          this.player.playVideo();
+        }
+      } catch {
+        // ignore
+      }
       return;
     }
 
     this.active = true;
     this.currentVideoId = cleanId;
+    this.activeLoadedVideoId = cleanId;
+    this.pendingAutoPlay = autoPlay;
     this.pendingStartSec = Math.max(0, startSeconds || 0);
     this.isPlaying = autoPlay;
+    this.setLoading(true);
 
     void this.ensurePlayer()
       .then((player) => {
@@ -226,17 +298,22 @@ class YouTubeIFrameController {
           else player.unMute();
           if (autoPlay) {
             player.loadVideoById({ videoId: cleanId, startSeconds: this.pendingStartSec });
+            player.playVideo();
           } else {
             player.cueVideoById({ videoId: cleanId, startSeconds: this.pendingStartSec });
+            this.setLoading(false);
           }
           this.pendingStartSec = 0;
         } catch {
+          this.setLoading(false);
           this.onErrorCb?.(150);
         }
       })
       .catch(() => {
         if (this.active && this.currentVideoId === cleanId) {
           this.isPlaying = false;
+          this.pendingAutoPlay = false;
+          this.setLoading(false);
           this.onStateChangeCb?.(false);
           this.onErrorCb?.(100);
         }
@@ -245,12 +322,14 @@ class YouTubeIFrameController {
 
   public play(): void {
     if (!this.active) return;
+    this.pendingAutoPlay = true;
     this.isPlaying = true;
     if (this.player && this.ready) {
+      this.setLoading(true);
       try {
         this.player.playVideo();
       } catch {
-        // ignore
+        this.setLoading(false);
       }
     } else if (this.currentVideoId) {
       this.loadVideo(this.currentVideoId, true, this.pendingStartSec);
@@ -259,7 +338,9 @@ class YouTubeIFrameController {
 
   public pause(): void {
     if (!this.active) return;
+    this.pendingAutoPlay = false;
     this.isPlaying = false;
+    this.setLoading(false);
     if (this.player && this.ready) {
       try {
         this.player.pauseVideo();
@@ -272,8 +353,11 @@ class YouTubeIFrameController {
   public stop(): void {
     this.active = false;
     this.isPlaying = false;
+    this.pendingAutoPlay = false;
     this.currentVideoId = null;
+    this.activeLoadedVideoId = null;
     this.pendingStartSec = 0;
+    this.setLoading(false);
     if (this.player && this.ready) {
       try {
         this.player.stopVideo();

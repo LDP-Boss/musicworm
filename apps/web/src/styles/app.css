@@ -1180,7 +1180,14 @@ button {
 }
 
 .spin-icon {
-  animation: spinDisc 0.9s linear infinite;
+  animation: spinDisc 0.85s linear infinite;
+  will-change: transform;
+}
+
+.play-btn.is-loading,
+.fp-transport-btn.play.is-loading {
+  opacity: 0.92;
+  cursor: wait;
 }
 
 .mini-right {
