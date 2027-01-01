@@ -203,19 +203,23 @@ export async function getYtmLyrics(videoId: string): Promise<string | null> {
 }
 
 /**
- * Resolves the exact audio-only stream URL for a YouTube Music videoId using InnerTube.
- * Returns null gracefully if YouTube blocks stream deciphering on datacenter IPs so the
- * router can fall back cleanly to our strict title+artist+duration JioSaavn matcher.
+ * Resolves the exact audio-only stream URL strictly from the given YouTube videoId
+ * using yt.getInfo(videoId) (never searches another track or provider).
  */
 export async function getYtmAudioStream(
   videoId: string,
-): Promise<{ url: string; mimeType: string; duration: number } | null> {
-  const cleanId = videoId.replace(/^yt-/, '').trim();
+): Promise<{ url: string; mimeType: string; duration: number; resolvedTitle: string } | null> {
+  const cleanId = videoId.replace(/^(yt-|js-|jio-)/, '').trim();
   if (!cleanId) return null;
 
   try {
     const yt = await getInnertube();
-    const info = await yt.getBasicInfo(cleanId);
+    let info;
+    try {
+      info = await yt.getInfo(cleanId);
+    } catch {
+      info = await yt.getBasicInfo(cleanId);
+    }
     const adaptive = info.streaming_data?.adaptive_formats ?? [];
     const audioOnly = adaptive
       .filter((f) => Boolean(f.url) && (f.mime_type || '').startsWith('audio/'))
@@ -229,13 +233,15 @@ export async function getYtmAudioStream(
     const best = audioOnly[0];
     if (!best?.url) return null;
     const duration = Number(info.basic_info?.duration || 0);
+    const resolvedTitle = String(info.basic_info?.title || '').trim();
     return {
       url: best.url,
       mimeType: best.mime_type?.split(';')[0] || 'audio/mp4',
       duration: Number.isFinite(duration) ? duration : 0,
+      resolvedTitle,
     };
   } catch (err) {
-    console.warn(`[api-router] InnerTube stream unavailable for ${cleanId}:`, (err as Error)?.message);
+    console.warn(`[api-router] InnerTube yt.getInfo failed for ${cleanId}:`, (err as Error)?.message);
     return null;
   }
 }

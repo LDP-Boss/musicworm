@@ -293,40 +293,67 @@ app.get('/youtube-music', async (c) => {
   });
 });
 
-// Stream URL resolver — strict single-source-of-truth per track
-// - JioSaavn tracks resolve ONLY by exact JioSaavn track ID (never cross-search YouTube)
-// - YouTube tracks cache & look up by videoId first, then strict title + artist + duration match
+// Strict SAME-SOURCE /stream resolver — NEVER cross-searches another provider.
+// - source === "jiosaavn": resolves ONLY the exact JioSaavn track ID (or proxies rawUrl).
+// - source === "youtube":  resolves ONLY the exact YouTube videoId via yt.getInfo(videoId).
 app.get('/stream', async (c) => {
-  const trackId = c.req.query('videoId') || c.req.query('id') || '';
-  const rawUrl = c.req.query('url') || '';
-  const source = (c.req.query('source') || '').toLowerCase();
+  const rawVideoId = (c.req.query('videoId') || '').trim();
+  const rawId = (c.req.query('id') || '').trim();
+  const rawUrl = (c.req.query('url') || '').trim();
   const title = (c.req.query('title') || '').trim();
-  const artist = (c.req.query('artist') || '').trim();
   const targetDuration = Number(c.req.query('duration') || 0);
 
+  let source = (c.req.query('source') || '').toLowerCase();
+  if (!source) {
+    if (rawVideoId || rawId.startsWith('yt-')) source = 'youtube';
+    else if (rawId.startsWith('jio-') || rawId.startsWith('js-')) source = 'jiosaavn';
+  }
+
+  const sourceId = (rawVideoId || rawId).replace(/^(yt-|jio-|js-)/, '').trim();
+
   if (rawUrl) {
+    console.log('[STREAM]', { source: source || 'direct', sourceId, title, resolvedTitle: title, ok: true });
     return c.json({
-      trackId,
+      trackId: sourceId,
       source: source || 'direct',
+      sourceId,
       streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(rawUrl)}`,
       corsMode: 'anonymous',
       acceptRanges: true,
     });
   }
 
-  // 1. JioSaavn exact track ID lookup (never falls through to YouTube)
-  if (source === 'jiosaavn' || trackId.startsWith('jio-')) {
-    const jioCacheKey = `stream:jio:${trackId.replace(/^jio-/, '')}`;
+  if (!sourceId) {
+    console.warn('[STREAM]', { source, sourceId: '', title, resolvedTitle: null, ok: false });
+    return c.json(
+      { error: 'Missing sourceId or videoId', source: source || 'unknown', sourceId: '', streamUrl: null },
+      400,
+    );
+  }
+
+  // 1. STRICT JIOSAAVN — exact JioSaavn song ID only
+  if (source === 'jiosaavn') {
+    const jioCacheKey = `stream:jio:${sourceId}`;
     const cachedJio = cache.get<Record<string, unknown>>(jioCacheKey);
     if (cachedJio) {
+      console.log('[STREAM]', {
+        source: 'jiosaavn',
+        sourceId,
+        title,
+        resolvedTitle: cachedJio.resolvedTitle ?? null,
+        ok: true,
+        cache: 'HIT',
+      });
       c.header('X-Cache', 'HIT');
       return c.json(cachedJio);
     }
-    const exact = await fetchJioSaavnSongById(trackId);
+
+    const exact = await fetchJioSaavnSongById(sourceId);
     if (exact?.streamUrl) {
       const payload = {
         trackId: exact.id,
         source: 'jiosaavn',
+        sourceId: exact.sourceId || sourceId,
         resolvedSource: 'jiosaavn',
         resolvedTitle: exact.title,
         resolvedArtist: exact.artist,
@@ -337,132 +364,103 @@ app.get('/stream', async (c) => {
       };
       cache.set(jioCacheKey, payload, 30 * MINUTE_MS);
       void setSupabaseCache(jioCacheKey, payload, 6 * HOUR_MS);
+      console.log('[STREAM]', {
+        source: 'jiosaavn',
+        sourceId,
+        title,
+        resolvedTitle: exact.title,
+        ok: true,
+      });
       c.header('X-Cache', 'MISS');
       return c.json(payload);
     }
+
+    console.warn('[STREAM]', {
+      source: 'jiosaavn',
+      sourceId,
+      title,
+      resolvedTitle: null,
+      ok: false,
+    });
     return c.json(
       {
         error: 'JioSaavn exact track stream unavailable',
-        reason: `No playable audio URL returned for JioSaavn ID ${trackId}`,
-        trackId,
         source: 'jiosaavn',
+        sourceId,
         streamUrl: null,
       },
       404,
     );
   }
 
-  // 2. YouTube resolution: check videoId-keyed cache FIRST, then strict title + artist + duration match
-  const ytVideoId = trackId.replace(/^yt-/, '');
-  const streamCacheKey = ytVideoId
-    ? `stream:yt:${ytVideoId}`
-    : `stream:${title.toLowerCase()}:${artist.toLowerCase()}:${Math.round(targetDuration)}`;
-
-  const cachedStream = cache.get<Record<string, unknown>>(streamCacheKey);
-  if (cachedStream) {
-    c.header('X-Cache', 'HIT');
-    return c.json(cachedStream);
-  }
-  const dbCachedStream = await getSupabaseCache<Record<string, unknown>>(streamCacheKey);
-  if (dbCachedStream && dbCachedStream.streamUrl) {
-    cache.set(streamCacheKey, dbCachedStream, 30 * MINUTE_MS);
-    c.header('X-Cache', 'HIT-SUPABASE');
-    return c.json(dbCachedStream);
-  }
-
-  if (source === 'youtube' || trackId.startsWith('yt-') || c.req.query('videoId')) {
-    // 2a. First try exact InnerTube audio stream locked to this exact videoId
-    if (ytVideoId) {
-      const ytmStream = await getYtmAudioStream(ytVideoId);
-      if (ytmStream?.url) {
-        const directPayload = {
-          trackId: trackId || `yt-${ytVideoId}`,
-          videoId: ytVideoId,
-          resolvedFrom: 'youtube',
-          resolvedSource: 'innertube',
-          mimeType: ytmStream.mimeType,
-          duration: ytmStream.duration || targetDuration,
-          streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(ytmStream.url)}`,
-          corsMode: 'anonymous',
-          acceptRanges: true,
-        };
-        cache.set(streamCacheKey, directPayload, 20 * MINUTE_MS);
-        c.header('X-Cache', 'MISS-INNERTUBE');
-        return c.json(directPayload);
-      }
-    }
-  }
-
-  if (title && (source === 'youtube' || trackId.startsWith('yt-') || !source)) {
-    const cleanedTitle = cleanMatchTitle(title);
-    const cleanedArtist = cleanMatchArtist(artist);
-    const queries = [
-      `${cleanedTitle} ${cleanedArtist}`.trim(),
-      cleanedTitle,
-      title.split('|')[0].trim(),
-    ].filter((q, idx, arr) => q.length >= 2 && arr.indexOf(q) === idx);
-
-    let bestCandidate: Track | null = null;
-    let bestScore = -Infinity;
-
-    for (const q of queries) {
-      try {
-        const matches = await searchJioSaavn(q, 8);
-        const playable = matches.filter((m) => Boolean(m.streamUrl));
-        for (const cand of playable) {
-          const score = scoreStreamCandidate(cand, title, artist, targetDuration);
-          if (score > bestScore) {
-            bestScore = score;
-            bestCandidate = cand;
-          }
-        }
-        if (bestCandidate && bestScore >= 72) break;
-      } catch {
-        // try next cleaned query
-      }
+  // 2. STRICT YOUTUBE — exact videoId via yt.getInfo(videoId) ONLY (zero JioSaavn fallback!)
+  if (source === 'youtube') {
+    const ytCacheKey = `stream:yt-strict:${sourceId}`;
+    const cachedYt = cache.get<Record<string, unknown>>(ytCacheKey);
+    if (cachedYt) {
+      console.log('[STREAM]', {
+        source: 'youtube',
+        sourceId,
+        title,
+        resolvedTitle: cachedYt.resolvedTitle ?? null,
+        ok: true,
+        cache: 'HIT',
+      });
+      c.header('X-Cache', 'HIT');
+      return c.json(cachedYt);
     }
 
-    const minConfidence = targetDuration > 30 ? 32 : 28;
-    if (bestCandidate?.streamUrl && bestScore >= minConfidence) {
-      const resolvedPayload = {
-        trackId,
-        videoId: ytVideoId || undefined,
-        resolvedFrom: source || 'youtube',
-        resolvedSource: 'jiosaavn',
-        resolvedTitle: bestCandidate.title,
-        resolvedArtist: bestCandidate.artist,
-        matchScore: bestScore,
-        duration: bestCandidate.duration,
-        streamUrl: bestCandidate.streamUrl,
+    const ytmStream = await getYtmAudioStream(sourceId);
+    if (ytmStream?.url) {
+      const directPayload = {
+        trackId: `yt-${sourceId}`,
+        videoId: sourceId,
+        source: 'youtube',
+        sourceId,
+        resolvedSource: 'youtube',
+        resolvedTitle: ytmStream.resolvedTitle || title,
+        mimeType: ytmStream.mimeType,
+        duration: ytmStream.duration || targetDuration,
+        streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(ytmStream.url)}`,
         corsMode: 'anonymous',
         acceptRanges: true,
       };
-      cache.set(streamCacheKey, resolvedPayload, 30 * MINUTE_MS);
-      void setSupabaseCache(streamCacheKey, resolvedPayload, 6 * HOUR_MS);
+      cache.set(ytCacheKey, directPayload, 20 * MINUTE_MS);
+      console.log('[STREAM]', {
+        source: 'youtube',
+        sourceId,
+        title,
+        resolvedTitle: ytmStream.resolvedTitle || title,
+        ok: true,
+      });
       c.header('X-Cache', 'MISS');
-      return c.json(resolvedPayload);
+      return c.json(directPayload);
     }
 
+    console.warn('[STREAM]', {
+      source: 'youtube',
+      sourceId,
+      title,
+      resolvedTitle: null,
+      ok: false,
+    });
     return c.json(
       {
-        error: 'No exact playable audio match found',
-        reason: bestCandidate
-          ? `Best candidate "${bestCandidate.title}" scored ${bestScore} (min ${minConfidence})`
-          : `No playable audio match found for "${cleanedTitle}"`,
-        trackId,
-        source: source || 'youtube',
-        bestScore,
+        error: 'YouTube exact videoId audio stream unavailable',
+        source: 'youtube',
+        sourceId,
         streamUrl: null,
       },
-      404,
+      502,
     );
   }
 
+  console.warn('[STREAM]', { source, sourceId, title, resolvedTitle: null, ok: false });
   return c.json(
     {
-      error: 'Track stream not found',
-      reason: 'Missing title or track source identifier',
-      trackId,
+      error: `Unsupported track source "${source || 'unknown'}"`,
+      source: source || 'unknown',
+      sourceId,
       streamUrl: null,
     },
     404,

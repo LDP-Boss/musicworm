@@ -274,6 +274,8 @@ class OpplayerAudioEngine {
       if (fadeIn) this.applyFadeIn();
       this.isPlaying = true;
       void el.play().catch((err: unknown) => {
+        // Ignore AbortError silently when user switches tracks rapidly
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         this.isPlaying = false;
         const msg = err instanceof Error ? err.message : 'Unable to play stream';
         this.onPlaybackError?.(track, msg);
@@ -302,6 +304,7 @@ class OpplayerAudioEngine {
     this.attachMediaElementToGraph();
     this.isPlaying = true;
     void this.getMediaElement().play().catch((err: unknown) => {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       this.isPlaying = false;
       if (this.currentTrack) {
         this.onPlaybackError?.(

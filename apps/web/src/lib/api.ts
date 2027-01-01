@@ -31,11 +31,17 @@ export function normalizeStreamUrl(url?: string): string | undefined {
   return trimmed;
 }
 
+export function stripSourcePrefix(rawId?: string): string {
+  return (rawId || '').replace(/^(yt-|jio-|js-)/, '').trim();
+}
+
 export function normalizeTrack(track: Track): Track {
   const normalizedStream = normalizeStreamUrl(track.streamUrl);
   const artworkUrl = track.artworkUrl?.trim() ? track.artworkUrl : EMPTY_ARTWORK_URL;
+  const sourceId = stripSourcePrefix(track.sourceId || track.id);
   return {
     ...track,
+    sourceId: sourceId || track.sourceId,
     artworkUrl,
     streamUrl: normalizedStream,
   };
@@ -278,53 +284,52 @@ export async function fetchSearchSuggestions(
 
 export async function resolveTrackStream(track: Track): Promise<Track> {
   const normalized = normalizeTrack(track);
-  // Single source of truth: local files and JioSaavn tracks with a direct streamUrl
-  // ALWAYS play their exact bound streamUrl — never cross-search another provider.
-  if (normalized.source === 'local' || (normalized.source === 'jiosaavn' && normalized.streamUrl)) {
-    return normalized;
-  }
-  if (normalized.streamUrl) {
+  const rawSourceId = stripSourcePrefix(normalized.sourceId || normalized.id);
+
+  // Local tracks and tracks that already carry their own origin streamUrl play directly
+  if (normalized.source === 'local' || normalized.streamUrl) {
     return normalized;
   }
 
-  const cleanedTitle = cleanTrackTitleForLookup(normalized.title);
-  const cleanedArtist = cleanArtistForLookup(normalized.artist);
-  const ytVideoId = normalized.source === 'youtube' ? (normalized.sourceId || normalized.id.replace(/^yt-/, '')) : '';
-
-  // Ask backend /stream using exact videoId first, then title + artist + duration
+  // Strict same-source resolution — NEVER cross-search another provider!
   try {
-    const params = new URLSearchParams({
-      id: normalized.sourceId || normalized.id,
-      source: normalized.source,
-      title: cleanedTitle || normalized.title,
-      artist: cleanedArtist,
-      duration: normalized.duration > 0 ? String(Math.round(normalized.duration)) : '0',
-    });
-    if (ytVideoId) params.set('videoId', ytVideoId);
+    const params = new URLSearchParams({ source: normalized.source });
+    if (normalized.source === 'youtube') {
+      params.set('videoId', rawSourceId);
+      params.set('title', normalized.title);
+    } else if (normalized.source === 'jiosaavn') {
+      params.set('id', rawSourceId);
+      params.set('title', normalized.title);
+    } else {
+      params.set('id', rawSourceId);
+      params.set('title', normalized.title);
+    }
+
     const res = await fetchJsonWithLog<{
       streamUrl?: string | null;
       duration?: number;
-      reason?: string;
+      error?: string;
     }>(`/stream?${params.toString()}`, { timeoutMs: 9500 });
+
     if (res.streamUrl) {
       return {
         ...normalized,
+        sourceId: rawSourceId,
         streamUrl: normalizeStreamUrl(res.streamUrl),
         duration: normalized.duration || res.duration || 0,
         isDemoSynth: false,
       };
     }
-    console.warn('[opplayer] Stream unresolved:', {
-      trackId: normalized.id,
+    console.warn('[opplayer] Same-source stream unavailable:', {
       source: normalized.source,
-      reason: res.reason || 'No playable audio URL returned',
+      sourceId: rawSourceId,
+      error: res.error || 'No playable audio URL returned',
     });
   } catch (err) {
-    console.warn('[opplayer] Stream lookup failed:', {
-      trackId: normalized.id,
+    console.warn('[opplayer] Same-source stream failed:', {
       source: normalized.source,
-      title: normalized.title,
-      reason: err instanceof Error ? err.message : 'Request failed',
+      sourceId: rawSourceId,
+      error: err instanceof Error ? err.message : 'Request failed',
     });
   }
 

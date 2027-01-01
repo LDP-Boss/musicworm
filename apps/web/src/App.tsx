@@ -751,6 +751,7 @@ export default function App() {
 
       const startPlayback = (resolved: Track) => {
         if (reqId !== playRequestRef.current) return;
+        consecutiveSkipsRef.current = 0;
         setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
         audioEngine.loadTrack(resolved, true);
         setIsPlaying(audioEngine.getIsPlaying());
@@ -771,13 +772,16 @@ export default function App() {
         void resolveTrackStream(prepared).then((resolved) => {
           if (reqId !== playRequestRef.current) return;
           if (!resolved.streamUrl) {
-            showVolumeToast('No exact audio match — skipping unavailable track');
-            if (queue.length > 1) {
+            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+            consecutiveSkipsRef.current += 1;
+            if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
               setTimeout(() => {
                 if (reqId === playRequestRef.current) {
                   setQueueIndex((prevIdx) => (prevIdx + 1) % Math.max(1, queue.length));
                 }
               }, 250);
+            } else if (consecutiveSkipsRef.current >= 3) {
+              consecutiveSkipsRef.current = 0;
             }
             return;
           }
@@ -847,10 +851,12 @@ export default function App() {
         void resolveTrackStream(prepared).then((resolved) => {
           if (reqId !== playRequestRef.current) return;
           if (!resolved.streamUrl) {
-            showVolumeToast('Skipped track — no exact audio match');
-            if (consecutiveSkipsRef.current < 4 && queue.length > 1) {
-              consecutiveSkipsRef.current += 1;
+            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+            consecutiveSkipsRef.current += 1;
+            if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
               loadAndPlayAtIndex((idx + 1) % queue.length);
+            } else {
+              consecutiveSkipsRef.current = 0;
             }
             return;
           }
@@ -1037,27 +1043,27 @@ export default function App() {
         reason,
       });
 
-      const MAX_CONSECUTIVE_SKIPS = 4;
+      const MAX_CONSECUTIVE_SKIPS = 3;
       consecutiveSkipsRef.current += 1;
 
       if (consecutiveSkipsRef.current >= MAX_CONSECUTIVE_SKIPS) {
         setIsPlaying(false);
-        showVolumeToast('Multiple tracks unavailable — paused');
+        showVolumeToast(`Couldn't load this track from ${failedTrack.source} — paused`);
         consecutiveSkipsRef.current = 0;
         return;
       }
 
       if (queue.length > 1) {
-        showVolumeToast('Skipped unavailable track — playing next');
+        showVolumeToast(`Couldn't load this track from ${failedTrack.source}`);
         handleNext();
       } else if (currentTrack && autoplayRadio) {
-        showVolumeToast('Track unavailable — loading next from Automix');
+        showVolumeToast(`Couldn't load this track from ${failedTrack.source}`);
         void refillRadioIfNeeded(currentTrack, queue.length, queueIndex, true).then(() => {
           handleNext();
         });
       } else {
         setIsPlaying(false);
-        showVolumeToast('Skipped unavailable track');
+        showVolumeToast(`Couldn't load this track from ${failedTrack.source}`);
       }
     });
   }, [repeat, handleNext, queue.length, queueIndex, currentTrack, autoplayRadio, refillRadioIfNeeded, showVolumeToast]);
