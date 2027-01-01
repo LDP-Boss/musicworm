@@ -1052,12 +1052,12 @@ export function SettingsDrawer(props: Props) {
                   </h3>
                   <div className="stats-summary-grid">
                     <div className="stats-tile">
-                      <strong>{formatListenTime(props.listeningStats.total_listen_seconds)}</strong>
-                      <span>Listen time</span>
+                      <strong>{formatListenTime(props.listeningStats.totalPlaytimeSeconds)}</strong>
+                      <span>Total Playtime</span>
                     </div>
                     <div className="stats-tile">
-                      <strong>{props.listeningStats.songs_played_count}</strong>
-                      <span>Songs played</span>
+                      <strong>{props.listeningStats.songsCompletedCount}</strong>
+                      <span>Songs Completed</span>
                     </div>
                   </div>
                   {props.listeningStats.interests.length > 0 && (

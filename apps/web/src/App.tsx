@@ -45,9 +45,12 @@ import { MiniSpectrumCanvas } from './components/MiniSpectrumCanvas';
 import { NeonProgressLine } from './components/NeonProgressLine';
 import { NowPlayingView } from './components/NowPlayingView';
 import { ParticleCanvas } from './components/ParticleCanvas';
+import { ProfileStatsModal } from './components/ProfileStatsCard';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { WelcomeModal } from './components/WelcomeModal';
 import {
+  formatListenTime,
+  getDailyGreeting,
   type ListeningStats,
   loadListeningStats,
   loadUserProfile,
@@ -304,9 +307,10 @@ export default function App() {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
   const [listeningStats, setListeningStats] = useState<ListeningStats>(() => loadListeningStats());
-  const countedTrackIdsRef = useRef<Set<string>>(new Set());
-  const trackListenSecRef = useRef<number>(0);
-  const lastTrackedIdRef = useRef<string | null>(null);
+  const [profileStatsOpen, setProfileStatsOpen] = useState(false);
+  const [dailyGreeting, setDailyGreeting] = useState<string | null>(null);
+  const completedSessionIdRef = useRef<string | null>(null);
+  const playSessionKeyRef = useRef<string | null>(null);
   const [installPromptEvent, setInstallPromptEvent] = useState<
     (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }) | null
   >(null);
@@ -469,27 +473,42 @@ export default function App() {
     };
   }, [persistPlaybackState, isPlaying]);
 
-  // Persistent Listening Analytics: increment total_listen_seconds every 10s while playing
-  // and songs_played_count once per track after 15s of playback.
+  // Daily Greeting on first open of each day (auto-dismisses after ~4s)
   useEffect(() => {
-    if (currentTrack?.id !== lastTrackedIdRef.current) {
-      lastTrackedIdRef.current = currentTrack?.id ?? null;
-      trackListenSecRef.current = 0;
+    if (!userProfile) return;
+    const greeting = getDailyGreeting(userProfile.display_name);
+    if (!greeting) return;
+    setDailyGreeting(greeting);
+    const timer = window.setTimeout(() => setDailyGreeting(null), 4200);
+    return () => clearTimeout(timer);
+  }, [userProfile?.device_id]);
+
+  // Persistent Listening Analytics:
+  // - totalPlaytimeSeconds increments smoothly while audio is actually playing
+  // - songsCompletedCount increments ONLY once per play session when finished or >= 90%
+  useEffect(() => {
+    if (!currentTrack) {
+      playSessionKeyRef.current = null;
+      return;
     }
+    playSessionKeyRef.current = `${currentTrack.id}-${Date.now()}`;
   }, [currentTrack?.id]);
 
   useEffect(() => {
     if (!isPlaying || !currentTrack) return;
     const timer = window.setInterval(() => {
-      trackListenSecRef.current += 10;
-      const updated = recordListeningSeconds(10);
+      if (!audioEngine.getIsPlaying()) return;
+      const updated = recordListeningSeconds(5, currentTrack);
       setListeningStats(updated);
-      if (trackListenSecRef.current >= 15 && !countedTrackIdsRef.current.has(currentTrack.id)) {
-        countedTrackIdsRef.current.add(currentTrack.id);
-        const afterSong = recordSongPlayCompleted(currentTrack);
-        setListeningStats(afterSong);
+
+      const dur = audioEngine.getDuration() || currentTrack.duration || 0;
+      const pos = audioEngine.getCurrentTime();
+      const sKey = playSessionKeyRef.current;
+      if (dur > 10 && pos / dur >= 0.9 && sKey && completedSessionIdRef.current !== sKey) {
+        completedSessionIdRef.current = sKey;
+        setListeningStats(recordSongPlayCompleted(currentTrack));
       }
-    }, 10_000);
+    }, 5_000);
     return () => clearInterval(timer);
   }, [isPlaying, currentTrack]);
 
@@ -1041,8 +1060,9 @@ export default function App() {
   useEffect(() => {
     audioEngine.setOnEnded(() => {
       consecutiveSkipsRef.current = 0;
-      if (currentTrack && !countedTrackIdsRef.current.has(currentTrack.id)) {
-        countedTrackIdsRef.current.add(currentTrack.id);
+      const sKey = playSessionKeyRef.current;
+      if (currentTrack && sKey && completedSessionIdRef.current !== sKey) {
+        completedSessionIdRef.current = sKey;
         setListeningStats(recordSongPlayCompleted(currentTrack));
       }
       if (sleepAtEndOfTrackRef.current) {
@@ -1073,7 +1093,11 @@ export default function App() {
 
       if (consecutiveSkipsRef.current >= MAX_CONSECUTIVE_SKIPS) {
         setIsPlaying(false);
-        showVolumeToast(`Couldn't load this track from ${failedTrack.source} — paused`);
+        showVolumeToast(
+          failedTrack.source === 'youtube'
+            ? 'YouTube stream temporarily slow — tap Play to retry'
+            : `Couldn't load this track from ${failedTrack.source} — tap Play to retry`,
+        );
         consecutiveSkipsRef.current = 0;
         return;
       }
@@ -1431,6 +1455,29 @@ export default function App() {
               <Settings size={19} />
               <span>Settings</span>
             </button>
+
+            {/* Desktop Permanent Bottom-Left Profile Stats Card */}
+            <button
+              type="button"
+              className="sidebar-profile-card"
+              onClick={() => {
+                hapticLight();
+                setProfileStatsOpen(true);
+              }}
+              aria-label="Open personal listening stats"
+            >
+              <img
+                src={session.avatarUrl || '/icon.png'}
+                alt={userProfile?.display_name || listeningStats.display_name}
+                className="sidebar-profile-avatar"
+              />
+              <div className="sidebar-profile-meta">
+                <strong>{userProfile?.display_name || listeningStats.display_name}</strong>
+                <span>
+                  {formatListenTime(listeningStats.totalPlaytimeSeconds)} · {listeningStats.songsCompletedCount} done
+                </span>
+              </div>
+            </button>
           </div>
         </aside>
 
@@ -1461,6 +1508,22 @@ export default function App() {
                   <Bug size={15} />
                 </button>
               )}
+              {/* Mobile Top-Right Circular Profile Avatar Button */}
+              <button
+                type="button"
+                className="mobile-profile-btn"
+                onClick={() => {
+                  hapticLight();
+                  setProfileStatsOpen(true);
+                }}
+                aria-label="Open Profile Stats"
+                title="Listening Stats"
+              >
+                <img
+                  src={session.avatarUrl || '/icon.png'}
+                  alt={userProfile?.display_name || listeningStats.display_name}
+                />
+              </button>
             </div>
           </header>
 
@@ -2094,6 +2157,13 @@ export default function App() {
         }
       />
 
+      {/* Daily Greeting Toast (shown once per day, auto-dismisses ~4s) */}
+      {dailyGreeting && (
+        <div className="daily-greeting-toast" role="status" aria-live="polite">
+          {dailyGreeting}
+        </div>
+      )}
+
       {/* Subtle Volume / Action Toast */}
       {volumeToast && (
         <div className="volume-toast" role="status" aria-live="polite">
@@ -2117,6 +2187,19 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Profile Listening Stats Card Modal / Sheet */}
+      <ProfileStatsModal
+        open={profileStatsOpen}
+        profile={userProfile}
+        stats={listeningStats}
+        avatarUrl={session.avatarUrl}
+        onClose={() => setProfileStatsOpen(false)}
+        onPlayTrack={(t) => {
+          setPlayingFromLabel('Playing from Top Songs');
+          playTrackNow(t, false);
+        }}
+      />
 
       {/* First-Time Onboarding Modal (only shown when no opplayer_profile exists) */}
       {!userProfile && !isNotFound && (

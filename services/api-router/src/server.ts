@@ -393,25 +393,26 @@ app.get('/stream', async (c) => {
     );
   }
 
-  // 2. STRICT YOUTUBE — exact videoId via yt.getInfo(videoId) ONLY (zero JioSaavn fallback!)
+  // 2. STRICT YOUTUBE — exact videoId via InnerTube (WEB -> ANDROID -> TV_EMBEDDED) ONLY
   if (source === 'youtube') {
+    const startedAt = Date.now();
     const ytCacheKey = `stream:yt-strict:${sourceId}`;
     const cachedYt = cache.get<Record<string, unknown>>(ytCacheKey);
     if (cachedYt) {
       console.log('[STREAM]', {
         source: 'youtube',
         sourceId,
-        title,
-        resolvedTitle: cachedYt.resolvedTitle ?? null,
+        clientUsed: 'CACHE',
+        elapsedMs: Date.now() - startedAt,
         ok: true,
-        cache: 'HIT',
+        error: null,
       });
       c.header('X-Cache', 'HIT');
       return c.json(cachedYt);
     }
 
     const ytmStream = await getYtmAudioStream(sourceId);
-    if (ytmStream?.url) {
+    if ('url' in ytmStream && ytmStream.url) {
       const directPayload = {
         trackId: `yt-${sourceId}`,
         videoId: sourceId,
@@ -419,34 +420,40 @@ app.get('/stream', async (c) => {
         sourceId,
         resolvedSource: 'youtube',
         resolvedTitle: ytmStream.resolvedTitle || title,
+        clientUsed: ytmStream.clientUsed,
         mimeType: ytmStream.mimeType,
         duration: ytmStream.duration || targetDuration,
         streamUrl: `${PUBLIC_BASE}/proxy/audio?url=${encodeURIComponent(ytmStream.url)}`,
         corsMode: 'anonymous',
         acceptRanges: true,
       };
-      cache.set(ytCacheKey, directPayload, 20 * MINUTE_MS);
+      // Cache resolved audio stream URL in memory for 30m so repeated plays return instantly
+      cache.set(ytCacheKey, directPayload, 30 * MINUTE_MS);
       console.log('[STREAM]', {
         source: 'youtube',
         sourceId,
-        title,
-        resolvedTitle: ytmStream.resolvedTitle || title,
+        clientUsed: ytmStream.clientUsed,
+        elapsedMs: Date.now() - startedAt,
         ok: true,
+        error: null,
       });
       c.header('X-Cache', 'MISS');
       return c.json(directPayload);
     }
 
+    const errReason = 'error' in ytmStream ? ytmStream.error : 'No audio stream returned';
     console.warn('[STREAM]', {
       source: 'youtube',
       sourceId,
-      title,
-      resolvedTitle: null,
+      clientUsed: 'clientUsed' in ytmStream ? ytmStream.clientUsed : 'unknown',
+      elapsedMs: Date.now() - startedAt,
       ok: false,
+      error: errReason,
     });
     return c.json(
       {
         error: 'YouTube exact videoId audio stream unavailable',
+        reason: errReason,
         source: 'youtube',
         sourceId,
         streamUrl: null,

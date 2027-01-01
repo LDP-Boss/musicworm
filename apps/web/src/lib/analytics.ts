@@ -1,9 +1,10 @@
-import type { Track } from '@have-n/shared';
+import type { Track, TrackSource } from '@have-n/shared';
 import { API_BASE } from './api';
 import { cleanArtistLabel } from './format';
 
 export const PROFILE_STORAGE_KEY = 'opplayer_profile';
 export const STATS_STORAGE_KEY = 'opplayer_stats_v1';
+export const LAST_GREETED_DATE_KEY = 'opplayer_last_greeted_date';
 
 export interface UserProfile {
   device_id: string;
@@ -12,11 +13,25 @@ export interface UserProfile {
   created_at: string;
 }
 
+export interface SongPlayStat {
+  trackId: string;
+  sourceId?: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  source: TrackSource;
+  streamUrl?: string;
+  duration: number;
+  playCount: number;
+  totalSeconds: number;
+}
+
 export interface ListeningStats {
   device_id: string;
   display_name: string;
-  total_listen_seconds: number;
-  songs_played_count: number;
+  totalPlaytimeSeconds: number;
+  songsCompletedCount: number;
+  songPlayCounts: Record<string, SongPlayStat>;
   interests: string[];
   artist_counts: Record<string, number>;
   last_active_at: string;
@@ -31,6 +46,31 @@ function generateDeviceId(): string {
     // fallback below
   }
   return `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getTodayDateString(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDailyGreeting(displayName: string): string | null {
+  try {
+    const today = getTodayDateString();
+    if (localStorage.getItem(LAST_GREETED_DATE_KEY) === today) return null;
+    localStorage.setItem(LAST_GREETED_DATE_KEY, today);
+  } catch {
+    return null;
+  }
+
+  const name = displayName.trim() || 'Listener';
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return `Good morning, ${name}`;
+  if (hour >= 12 && hour < 17) return `Good afternoon, ${name}`;
+  if (hour >= 17 && hour < 22) return `Good evening, ${name}`;
+  return `Late night vibes, ${name}`;
 }
 
 export function loadUserProfile(): UserProfile | null {
@@ -85,22 +125,37 @@ export function loadListeningStats(profile?: UserProfile | null): ListeningStats
   try {
     const raw = localStorage.getItem(STATS_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ListeningStats>;
-      return {
-        device_id: parsed.device_id || fallbackId,
-        display_name: parsed.display_name || fallbackName,
-        total_listen_seconds:
-          typeof parsed.total_listen_seconds === 'number' && Number.isFinite(parsed.total_listen_seconds)
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      // Migrate seamlessly from earlier total_listen_seconds / songs_played_count keys
+      const totalPlaytimeSeconds =
+        typeof parsed.totalPlaytimeSeconds === 'number' && Number.isFinite(parsed.totalPlaytimeSeconds)
+          ? parsed.totalPlaytimeSeconds
+          : typeof parsed.total_listen_seconds === 'number' && Number.isFinite(parsed.total_listen_seconds)
             ? parsed.total_listen_seconds
-            : 0,
-        songs_played_count:
-          typeof parsed.songs_played_count === 'number' && Number.isFinite(parsed.songs_played_count)
+            : 0;
+      const songsCompletedCount =
+        typeof parsed.songsCompletedCount === 'number' && Number.isFinite(parsed.songsCompletedCount)
+          ? parsed.songsCompletedCount
+          : typeof parsed.songs_played_count === 'number' && Number.isFinite(parsed.songs_played_count)
             ? parsed.songs_played_count
-            : 0,
-        interests: Array.isArray(parsed.interests) ? parsed.interests : fallbackGenres,
+            : 0;
+
+      return {
+        device_id: typeof parsed.device_id === 'string' ? parsed.device_id : fallbackId,
+        display_name: typeof parsed.display_name === 'string' ? parsed.display_name : fallbackName,
+        totalPlaytimeSeconds,
+        songsCompletedCount,
+        songPlayCounts:
+          parsed.songPlayCounts && typeof parsed.songPlayCounts === 'object'
+            ? (parsed.songPlayCounts as Record<string, SongPlayStat>)
+            : {},
+        interests: Array.isArray(parsed.interests) ? (parsed.interests as string[]) : fallbackGenres,
         artist_counts:
-          parsed.artist_counts && typeof parsed.artist_counts === 'object' ? parsed.artist_counts : {},
-        last_active_at: parsed.last_active_at || new Date().toISOString(),
+          parsed.artist_counts && typeof parsed.artist_counts === 'object'
+            ? (parsed.artist_counts as Record<string, number>)
+            : {},
+        last_active_at:
+          typeof parsed.last_active_at === 'string' ? parsed.last_active_at : new Date().toISOString(),
       };
     }
   } catch {
@@ -110,8 +165,9 @@ export function loadListeningStats(profile?: UserProfile | null): ListeningStats
   return {
     device_id: fallbackId,
     display_name: fallbackName,
-    total_listen_seconds: 0,
-    songs_played_count: 0,
+    totalPlaytimeSeconds: 0,
+    songsCompletedCount: 0,
+    songPlayCounts: {},
     interests: [...fallbackGenres],
     artist_counts: {},
     last_active_at: new Date().toISOString(),
@@ -126,11 +182,31 @@ export function saveListeningStats(stats: ListeningStats): void {
   }
 }
 
-export function recordListeningSeconds(deltaSeconds: number): ListeningStats {
+export function recordListeningSeconds(deltaSeconds: number, track?: Track | null): ListeningStats {
   const stats = loadListeningStats();
+  const delta = Math.max(0, Math.round(deltaSeconds));
+  const songPlayCounts = { ...stats.songPlayCounts };
+
+  if (track?.id && delta > 0) {
+    const prev = songPlayCounts[track.id];
+    songPlayCounts[track.id] = {
+      trackId: track.id,
+      sourceId: track.sourceId,
+      title: track.title,
+      artist: track.artist,
+      artwork: track.artworkUrl || prev?.artwork || '',
+      source: track.source,
+      streamUrl: track.streamUrl || prev?.streamUrl,
+      duration: track.duration || prev?.duration || 0,
+      playCount: prev?.playCount || 0,
+      totalSeconds: (prev?.totalSeconds || 0) + delta,
+    };
+  }
+
   const next: ListeningStats = {
     ...stats,
-    total_listen_seconds: stats.total_listen_seconds + Math.max(0, Math.round(deltaSeconds)),
+    totalPlaytimeSeconds: stats.totalPlaytimeSeconds + delta,
+    songPlayCounts,
     last_active_at: new Date().toISOString(),
   };
   saveListeningStats(next);
@@ -145,6 +221,21 @@ export function recordSongPlayCompleted(track: Track): ListeningStats {
   if (primaryArtist && primaryArtist !== 'Unknown Artist') {
     artistCounts[primaryArtist] = (artistCounts[primaryArtist] || 0) + 1;
   }
+
+  const songPlayCounts = { ...stats.songPlayCounts };
+  const prev = songPlayCounts[track.id];
+  songPlayCounts[track.id] = {
+    trackId: track.id,
+    sourceId: track.sourceId,
+    title: track.title,
+    artist: track.artist,
+    artwork: track.artworkUrl || prev?.artwork || '',
+    source: track.source,
+    streamUrl: track.streamUrl || prev?.streamUrl,
+    duration: track.duration || prev?.duration || 0,
+    playCount: (prev?.playCount || 0) + 1,
+    totalSeconds: prev?.totalSeconds || 0,
+  };
 
   const topArtists = Object.entries(artistCounts)
     .sort((a, b) => b[1] - a[1])
@@ -162,7 +253,8 @@ export function recordSongPlayCompleted(track: Track): ListeningStats {
 
   const next: ListeningStats = {
     ...stats,
-    songs_played_count: stats.songs_played_count + 1,
+    songsCompletedCount: stats.songsCompletedCount + 1,
+    songPlayCounts,
     artist_counts: artistCounts,
     interests,
     last_active_at: new Date().toISOString(),
@@ -170,6 +262,16 @@ export function recordSongPlayCompleted(track: Track): ListeningStats {
   saveListeningStats(next);
   void syncAnalyticsToBackend(next);
   return next;
+}
+
+export function getTopSongs(stats: ListeningStats, limit = 5): SongPlayStat[] {
+  return Object.values(stats.songPlayCounts || {})
+    .filter((s) => s && s.trackId && (s.playCount > 0 || s.totalSeconds >= 20))
+    .sort((a, b) => {
+      if (b.playCount !== a.playCount) return b.playCount - a.playCount;
+      return b.totalSeconds - a.totalSeconds;
+    })
+    .slice(0, limit);
 }
 
 export async function syncAnalyticsToBackend(stats: ListeningStats): Promise<void> {
@@ -181,8 +283,8 @@ export async function syncAnalyticsToBackend(stats: ListeningStats): Promise<voi
       body: JSON.stringify({
         device_id: stats.device_id,
         display_name: stats.display_name,
-        total_listen_seconds: stats.total_listen_seconds,
-        songs_played_count: stats.songs_played_count,
+        total_listen_seconds: stats.totalPlaytimeSeconds,
+        songs_played_count: stats.songsCompletedCount,
         interests: stats.interests,
         last_active_at: stats.last_active_at,
       }),
@@ -193,7 +295,7 @@ export async function syncAnalyticsToBackend(stats: ListeningStats): Promise<voi
 }
 
 export function formatListenTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
+  const mins = Math.floor(Math.max(0, seconds) / 60);
   if (mins < 60) return `${mins}m`;
   const hrs = Math.floor(mins / 60);
   const rem = mins % 60;

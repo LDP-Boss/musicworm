@@ -318,7 +318,7 @@ export async function resolveTrackStream(track: Track, signal?: AbortSignal): Pr
       streamUrl?: string | null;
       duration?: number;
       error?: string;
-    }>(`/stream?${params.toString()}`, { signal, timeoutMs: 14_000 });
+    }>(`/stream?${params.toString()}`, { signal, timeoutMs: 25_000 });
 
     if (res.streamUrl) {
       return {

@@ -205,24 +205,26 @@ export async function getYtmLyrics(videoId: string): Promise<string | null> {
 }
 
 /**
- * Resolves the exact audio-only stream URL strictly from the given YouTube videoId
- * using yt.getInfo(videoId) (never searches another track or provider).
+ * Resolves the exact audio-only stream URL strictly from the given YouTube videoId.
+ * Reuses the singleton Innertube instance first; if it fails or returns no usable format,
+ * retries once with lightweight ANDROID / TV_EMBEDDED clients (strict same-source videoId).
  */
 export async function getYtmAudioStream(
   videoId: string,
-): Promise<{ url: string; mimeType: string; duration: number; resolvedTitle: string } | null> {
+): Promise<{
+  url: string;
+  mimeType: string;
+  duration: number;
+  resolvedTitle: string;
+  clientUsed: string;
+} | { error: string; clientUsed: string }> {
   const cleanId = videoId.replace(/^(yt-|js-|jio-)/, '').trim();
-  if (!cleanId) return null;
+  if (!cleanId) return { error: 'Missing YouTube videoId', clientUsed: 'none' };
 
-  try {
-    const yt = await getInnertube();
-    const info = await (async () => {
-      try {
-        return await yt.getInfo(cleanId);
-      } catch {
-        return await yt.getBasicInfo(cleanId);
-      }
-    })();
+  const extractBestAudio = (info: {
+    streaming_data?: { adaptive_formats?: Array<{ url?: string; mime_type?: string; bitrate?: number }> };
+    basic_info?: { duration?: number; title?: string };
+  }) => {
     const adaptive = info.streaming_data?.adaptive_formats ?? [];
     const audioOnly = adaptive
       .filter((f) => Boolean(f.url) && (f.mime_type || '').startsWith('audio/'))
@@ -232,19 +234,40 @@ export async function getYtmAudioStream(
         if (aMp4 !== bMp4) return bMp4 - aMp4;
         return (b.bitrate || 0) - (a.bitrate || 0);
       });
-
     const best = audioOnly[0];
     if (!best?.url) return null;
     const duration = Number(info.basic_info?.duration || 0);
-    const resolvedTitle = String(info.basic_info?.title || '').trim();
     return {
       url: best.url,
       mimeType: best.mime_type?.split(';')[0] || 'audio/mp4',
       duration: Number.isFinite(duration) ? duration : 0,
-      resolvedTitle,
+      resolvedTitle: String(info.basic_info?.title || '').trim(),
     };
+  };
+
+  let lastError = 'No usable audio format returned';
+
+  // Attempt 1: singleton WEB/default Innertube instance
+  try {
+    const yt = await getInnertube();
+    const info = await yt.getInfo(cleanId);
+    const extracted = extractBestAudio(info);
+    if (extracted) return { ...extracted, clientUsed: 'WEB' };
   } catch (err) {
-    console.warn(`[api-router] InnerTube yt.getInfo failed for ${cleanId}:`, (err as Error)?.message);
-    return null;
+    lastError = err instanceof Error ? err.message : String(err);
   }
+
+  // Attempt 2: lightweight ANDROID client fallback, then TV_EMBEDDED
+  for (const clientType of ['ANDROID', 'TV_EMBEDDED'] as const) {
+    try {
+      const yt = await getInnertube();
+      const info = await yt.getBasicInfo(cleanId, { client: clientType });
+      const extracted = extractBestAudio(info);
+      if (extracted) return { ...extracted, clientUsed: clientType };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { error: lastError, clientUsed: 'WEB->ANDROID->TV_EMBEDDED' };
 }
