@@ -218,26 +218,49 @@ export async function searchTracks(
   }
 
   try {
-    const data = await fetchJsonWithLog<SearchResponse>(
-      `/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
-      { signal: options?.signal, timeoutMs: 8500 },
-    );
+    const data = await fetchJsonWithLog<
+      SearchResponse & { songs?: Track[]; tracks?: Track[]; items?: Track[] }
+    >(`/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`, {
+      signal: options?.signal,
+      timeoutMs: 15_000,
+    });
+    const rawList =
+      (Array.isArray(data.results) && data.results) ||
+      (Array.isArray(data.songs) && data.songs) ||
+      (Array.isArray(data.tracks) && data.tracks) ||
+      (Array.isArray(data.items) && data.items) ||
+      [];
     const cleaned: SearchResponse = {
       ...data,
-      results: (data.results ?? []).filter((t) => !t.isDemoSynth && t.source !== 'demo').map(normalizeTrack),
+      results: rawList.filter((t) => !t.isDemoSynth && t.source !== 'demo').map(normalizeTrack),
+      playlists: Array.isArray(data.playlists) ? data.playlists : [],
     };
     if (trimmed && cleaned.results.length > 0) {
       setCachedSearch(cacheKey, cleaned);
     }
     return cleaned;
   } catch (err) {
-    if (options?.signal?.aborted) throw err;
+    if (options?.signal?.aborted || isAbortError(err)) throw err;
+    const apiErr = err instanceof ApiHttpError ? err : null;
+    const detail = apiErr
+      ? apiErr.status === 429
+        ? 'Too many requests (HTTP 429) — please retry in a moment.'
+        : `Search request failed (HTTP ${apiErr.status}).`
+      : err instanceof Error
+        ? err.message
+        : 'Could not reach the opplayer API server.';
+    console.warn('[opplayer] /search failed:', {
+      query: trimmed,
+      status: apiErr?.status ?? 0,
+      reason: detail,
+    });
     return {
       query: trimmed,
       results: [],
+      playlists: [],
       sources: { jiosaavn: 0, gaana: 0, youtube: 0, spotify: 0, local: 0, demo: 0 },
       cached: false,
-      warnings: ['Could not reach the opplayer API server. Please try again shortly.'],
+      warnings: [detail],
       latencyMs: 0,
     };
   }

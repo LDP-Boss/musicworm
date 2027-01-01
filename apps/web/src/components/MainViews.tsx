@@ -935,6 +935,19 @@ export function SearchView({
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
+  const suggestTimerRef = useRef<number | null>(null);
+  const skipNextSuggestRef = useRef(false);
+
+  const closeSuggestionsDropdown = () => {
+    if (suggestTimerRef.current !== null) {
+      clearTimeout(suggestTimerRef.current);
+      suggestTimerRef.current = null;
+    }
+    suggestAbortRef.current?.abort();
+    setSuggestOpen(false);
+    setSuggestLoading(false);
+    setActiveSuggestIdx(-1);
+  };
 
   const pushRecentSearch = (raw: string) => {
     const clean = raw.trim();
@@ -966,9 +979,14 @@ export function SearchView({
 
   const runSearch = async (q: string) => {
     const trimmed = q.trim();
-    if (trimmed) pushRecentSearch(trimmed);
-    setSuggestOpen(false);
-    setActiveSuggestIdx(-1);
+    closeSuggestionsDropdown();
+    if (!trimmed) {
+      setResults([]);
+      setYtPlaylists([]);
+      setWarning(null);
+      return;
+    }
+    pushRecentSearch(trimmed);
     setLoading(true);
     setWarning(null);
     try {
@@ -976,9 +994,19 @@ export function SearchView({
       setResults(res.results);
       setYtPlaylists(Array.isArray(res.playlists) ? res.playlists : []);
       if (res.warnings?.length) setWarning(res.warnings[0]);
+      else if (res.results.length === 0) {
+        setWarning(`No playable results returned for "${trimmed}". Tap Retry to try again.`);
+      }
     } finally {
       setLoading(false);
     }
+  };
+
+  const applyQueryAndSearch = (nextQuery: string) => {
+    skipNextSuggestRef.current = true;
+    closeSuggestionsDropdown();
+    setQuery(nextQuery);
+    void runSearch(nextQuery);
   };
 
   // Close suggestion dropdown when clicking outside
@@ -994,17 +1022,22 @@ export function SearchView({
 
   // Debounced letter-by-letter live autocomplete (150ms) with AbortController
   useEffect(() => {
+    if (skipNextSuggestRef.current) {
+      skipNextSuggestRef.current = false;
+      closeSuggestionsDropdown();
+      return;
+    }
     const trimmed = query.trim();
     if (!trimmed) {
-      suggestAbortRef.current?.abort();
+      closeSuggestionsDropdown();
       setSuggestions([]);
-      setSuggestOpen(false);
-      setSuggestLoading(false);
-      setActiveSuggestIdx(-1);
+      setTextSuggestions([]);
       return;
     }
 
-    const timer = window.setTimeout(() => {
+    if (suggestTimerRef.current !== null) clearTimeout(suggestTimerRef.current);
+    suggestTimerRef.current = window.setTimeout(() => {
+      suggestTimerRef.current = null;
       suggestAbortRef.current?.abort();
       const controller = new AbortController();
       suggestAbortRef.current = controller;
@@ -1019,9 +1052,13 @@ export function SearchView({
           if (controller.signal.aborted) return;
           if (tracksRes.status === 'fulfilled') {
             setSuggestions(rankSuggestions(tracksRes.value.results, trimmed));
+          } else {
+            setSuggestions([]);
           }
           if (textRes.status === 'fulfilled') {
             setTextSuggestions(textRes.value.slice(0, 6));
+          } else {
+            setTextSuggestions([]);
           }
           setActiveSuggestIdx(-1);
         })
@@ -1034,21 +1071,24 @@ export function SearchView({
     }, 150);
 
     return () => {
-      clearTimeout(timer);
+      if (suggestTimerRef.current !== null) {
+        clearTimeout(suggestTimerRef.current);
+        suggestTimerRef.current = null;
+      }
     };
   }, [query]);
 
   // Cancel any in-flight suggest call on unmount
-  useEffect(() => () => suggestAbortRef.current?.abort(), []);
+  useEffect(() => () => closeSuggestionsDropdown(), []);
 
   const visible = results;
 
   const handleSelectSuggestion = (track: Track) => {
     hapticLight();
     pushRecentSearch(query.trim() || track.title);
+    skipNextSuggestRef.current = true;
+    closeSuggestionsDropdown();
     setQuery(track.title);
-    setSuggestOpen(false);
-    setActiveSuggestIdx(-1);
     onPlayTrack(track, true);
   };
 
@@ -1112,10 +1152,13 @@ export function SearchView({
                   aria-label="Clear search"
                   onClick={() => {
                     hapticLight();
+                    closeSuggestionsDropdown();
                     setQuery('');
                     setSuggestions([]);
+                    setTextSuggestions([]);
                     setResults([]);
-                    setSuggestOpen(false);
+                    setYtPlaylists([]);
+                    setWarning(null);
                   }}
                 >
                   <X size={14} />
@@ -1130,7 +1173,7 @@ export function SearchView({
           {suggestOpen && query.trim().length > 0 && (
             <div className="search-suggest-dropdown" role="listbox" aria-label="Search suggestions">
               {textSuggestions.length > 0 && (
-                <div className="chip-grid" style={{ padding: '4px 6px 6px', borderBottom: '1px solid var(--border-color)' }}>
+                <div className="chip-grid" style={{ padding: '4px 6px 6px', borderBottom: suggestions.length > 0 ? '1px solid var(--border-color)' : 'none' }}>
                   {textSuggestions.map((s) => (
                     <button
                       key={s}
@@ -1139,8 +1182,7 @@ export function SearchView({
                       style={{ padding: '4px 10px', fontSize: '0.72rem' }}
                       onClick={() => {
                         hapticLight();
-                        setQuery(s);
-                        void runSearch(s);
+                        applyQueryAndSearch(s);
                       }}
                     >
                       <Search size={10} /> {s}
@@ -1150,7 +1192,7 @@ export function SearchView({
               )}
               {suggestLoading && suggestions.length === 0 ? (
                 <div className="suggest-empty">Finding popular matches for &ldquo;{query}&rdquo;...</div>
-              ) : suggestions.length === 0 ? (
+              ) : suggestions.length === 0 && textSuggestions.length === 0 ? (
                 <div className="suggest-empty">No suggestions found for &ldquo;{query}&rdquo;.</div>
               ) : (
                 suggestions.map((item, idx) => (
@@ -1174,8 +1216,7 @@ export function SearchView({
                       title="Fill search & view all results"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setQuery(item.title);
-                        void runSearch(item.title);
+                        applyQueryAndSearch(item.title);
                       }}
                     >
                       <Search size={12} />
@@ -1197,8 +1238,8 @@ export function SearchView({
               type="button"
               className="chip"
               onClick={() => {
-                setQuery(chip);
-                void runSearch(chip);
+                hapticLight();
+                applyQueryAndSearch(chip);
               }}
             >
               {chip}
@@ -1206,7 +1247,38 @@ export function SearchView({
           ))}
         </div>
 
-        {warning && <div style={{ fontSize: '0.76rem', color: 'var(--bg-accent)' }}>{warning}</div>}
+        {warning && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '8px 12px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-color)',
+              background: 'rgba(244,63,94,0.12)',
+              fontSize: '0.78rem',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>{warning}</span>
+            {query.trim() && (
+              <button
+                type="button"
+                className="chip active"
+                style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                onClick={() => {
+                  hapticLight();
+                  void runSearch(query);
+                }}
+              >
+                <RefreshCw size={11} /> Retry
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Recent Searches — shown only when input is empty and no live suggestions/results are displayed */}
@@ -1233,8 +1305,7 @@ export function SearchView({
                   className="recent-search-btn"
                   onClick={() => {
                     hapticLight();
-                    setQuery(term);
-                    void runSearch(term);
+                    applyQueryAndSearch(term);
                   }}
                 >
                   <Clock size={13} className="recent-search-icon" />
@@ -1271,8 +1342,7 @@ export function SearchView({
                 className="recent-card"
                 onClick={() => {
                   hapticLight();
-                  setQuery(pl.title);
-                  void runSearch(pl.title);
+                  applyQueryAndSearch(pl.title);
                 }}
               >
                 <img src={pl.artworkUrl} alt={pl.title} />

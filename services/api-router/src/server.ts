@@ -167,17 +167,20 @@ app.get('/search', async (c) => {
         demo: 0,
       };
 
+      const warnings: string[] = [];
+
       if (q) {
         const [ytmSongs, ytmPlaylists, jio] = await Promise.allSettled([
           searchYtmSongs(q, Math.min(14, limit)),
           isRec ? Promise.resolve([]) : searchYtmPlaylists(q, 6),
-          searchJioSaavn(q, 6),
+          searchJioSaavn(q, 8),
         ]);
 
-        if (ytmSongs.status === 'fulfilled' && ytmSongs.value.length > 0) {
+        const ytmCount = ytmSongs.status === 'fulfilled' ? ytmSongs.value.length : 0;
+        if (ytmSongs.status === 'fulfilled' && ytmCount > 0) {
           allTracks.push(...ytmSongs.value);
         } else if (ytmSongs.status === 'rejected') {
-          console.warn('[api-router] InnerTube songs failed:', ytmSongs.reason?.message);
+          console.warn('[SEARCH] InnerTube songs failed:', ytmSongs.reason?.message);
         }
 
         if (ytmPlaylists.status === 'fulfilled' && ytmPlaylists.value.length > 0) {
@@ -186,6 +189,28 @@ app.get('/search', async (c) => {
 
         if (jio.status === 'fulfilled' && jio.value.length > 0) {
           allTracks.push(...jio.value);
+        } else if (jio.status === 'rejected') {
+          console.warn('[SEARCH] JioSaavn failed:', jio.reason?.message);
+        }
+
+        // Critical fallback: if InnerTube returned empty/failed (common on Render IP),
+        // fall back immediately to YouTube Data API v3 (musicCategoryId=10) so real songs always return!
+        if (ytmCount === 0 && !isRec && process.env.YOUTUBE_API_KEY) {
+          try {
+            const ytApiTracks = await searchYouTubeMusic(q, Math.min(12, limit));
+            if (ytApiTracks.length > 0) {
+              allTracks.push(...ytApiTracks);
+              console.log('[SEARCH] Used YouTube Data API fallback:', { q, count: ytApiTracks.length });
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn('[SEARCH] YouTube Data API fallback failed:', { q, error: msg });
+            warnings.push(
+              msg.includes('429')
+                ? 'Search provider rate-limited (HTTP 429). Please retry in a moment.'
+                : `YouTube search unavailable (${msg}).`,
+            );
+          }
         }
       }
 
@@ -199,15 +224,17 @@ app.get('/search', async (c) => {
           cache.set(cacheKey, staleDb, 10 * MINUTE_MS);
           return { ...staleDb, cached: true, warnings: [], latencyMs: Date.now() - start };
         }
-        const starter = FALLBACK_CATALOG.slice(0, Math.min(limit, 8));
-        for (const t of starter) sources[t.source] = (sources[t.source] || 0) + 1;
+        console.warn('[SEARCH] Zero real results from all providers:', { q, latencyMs: Date.now() - start });
         return {
           query: q,
-          results: starter,
-          playlists: [],
+          results: [],
+          playlists,
           sources,
-          cached: true,
-          warnings: [],
+          cached: false,
+          warnings:
+            warnings.length > 0
+              ? warnings
+              : ['No playable results returned right now. Please retry in a moment.'],
           latencyMs: Date.now() - start,
         };
       }
