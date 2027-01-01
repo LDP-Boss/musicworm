@@ -629,6 +629,7 @@ app.get('/proxy/audio', async (c) => {
 
   const headers = new Headers();
   headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
   headers.set('Accept-Ranges', 'bytes');
   const contentType = c.req.query('download') === '1'

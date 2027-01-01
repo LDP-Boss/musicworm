@@ -14,6 +14,7 @@ export interface AudioFrameStats {
 }
 
 const EMPTY_BARS = new Array(24).fill(0.08);
+const connectedMediaSources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
 
 class OpplayerAudioEngine {
   private ctx: AudioContext | null = null;
@@ -72,8 +73,8 @@ class OpplayerAudioEngine {
       this.masterGain.gain.value = this.volume;
 
       this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.analyser.smoothingTimeConstant = 0.74;
+      this.analyser.fftSize = 128; // 64 frequency bins for snappy beat response
+      this.analyser.smoothingTimeConstant = 0.72;
       this.dataArray = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
       this.eqFilters = EQ_BAND_FREQS.map((freq, idx) => {
@@ -243,15 +244,30 @@ class OpplayerAudioEngine {
     this.preloadEl.load();
   }
 
+  public getAnalyserNode(): AnalyserNode | null {
+    return this.analyser;
+  }
+
+  public getMediaAudioElement(): HTMLAudioElement | null {
+    return this.mediaEl;
+  }
+
   private attachMediaElementToGraph(): void {
     const ctx = this.ensureContext();
     const el = this.getMediaElement();
     if (!this.mediaSource) {
+      const existing = connectedMediaSources.get(el);
+      if (existing) {
+        this.mediaSource = existing;
+        return;
+      }
       try {
-        this.mediaSource = ctx.createMediaElementSource(el);
-        this.mediaSource.connect(this.eqFilters[0]);
+        const src = ctx.createMediaElementSource(el);
+        connectedMediaSources.set(el, src);
+        this.mediaSource = src;
+        src.connect(this.eqFilters[0]);
       } catch {
-        // Already attached
+        // Already connected on this element
       }
     }
   }
