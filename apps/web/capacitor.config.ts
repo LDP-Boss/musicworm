@@ -5,7 +5,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 // for reliable playback and startup on older Android 8+ devices.
 const config: CapacitorConfig = {
   appId: 'com.opplayer.app',
-  appName: 'opplayer',
+  appName: 'OP Player',
   webDir: 'dist',
   android: {
     allowMixedContent: false,
