@@ -939,8 +939,10 @@ if (isSupabaseCacheEnabled()) {
   const pruneTimer = setInterval(() => void pruneExpiredSupabaseCache(), 6 * HOUR_MS);
   pruneTimer.unref?.();
 }
+const routeList = [...new Set(app.routes.map((r) => `${r.method} ${r.path}`))].join(', ');
 serve({ fetch: app.fetch, port }, (info) => {
   console.log(
     `opplayer api-router listening on http://localhost:${info.port} (supabaseCache=${isSupabaseCacheEnabled() ? 'on' : 'off'})`,
   );
+  console.log(`[ROUTES] ${routeList}`);
 });

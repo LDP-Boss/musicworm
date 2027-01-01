@@ -59,6 +59,15 @@ function emitDebug(entry: ApiDebugEntry) {
   for (const fn of debugListeners) fn(entry);
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error) {
+    return err.name === 'AbortError' || err.message.toLowerCase().includes('signal is aborted');
+  }
+  return false;
+}
+
 async function fetchJsonWithLog<T>(
   path: string,
   init?: RequestInit & { timeoutMs?: number },
@@ -78,7 +87,7 @@ async function fetchJsonWithLog<T>(
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
 
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
@@ -282,7 +291,7 @@ export async function fetchSearchSuggestions(
   }
 }
 
-export async function resolveTrackStream(track: Track): Promise<Track> {
+export async function resolveTrackStream(track: Track, signal?: AbortSignal): Promise<Track> {
   const normalized = normalizeTrack(track);
   const rawSourceId = stripSourcePrefix(normalized.sourceId || normalized.id);
 
@@ -309,7 +318,7 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
       streamUrl?: string | null;
       duration?: number;
       error?: string;
-    }>(`/stream?${params.toString()}`, { timeoutMs: 9500 });
+    }>(`/stream?${params.toString()}`, { signal, timeoutMs: 14_000 });
 
     if (res.streamUrl) {
       return {
@@ -320,12 +329,20 @@ export async function resolveTrackStream(track: Track): Promise<Track> {
         isDemoSynth: false,
       };
     }
+    if (signal?.aborted) {
+      const abortErr = new DOMException('Aborted', 'AbortError');
+      throw abortErr;
+    }
     console.warn('[opplayer] Same-source stream unavailable:', {
       source: normalized.source,
       sourceId: rawSourceId,
       error: res.error || 'No playable audio URL returned',
     });
   } catch (err) {
+    // Silently ignore aborted requests from rapid track switches or re-renders
+    if (isAbortError(err) || signal?.aborted) {
+      throw err;
+    }
     console.warn('[opplayer] Same-source stream failed:', {
       source: normalized.source,
       sourceId: rawSourceId,

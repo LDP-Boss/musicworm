@@ -107,6 +107,8 @@ export async function searchYtmSongs(query: string, limit = 12): Promise<Track[]
     const artist = artistList || extractText((item.author as { name?: string })?.name ?? item.author) || 'YouTube Music';
     const album = extractText(item.album?.name) || 'Single';
     const duration = parseDurationSec(item.duration);
+    // Filter out overly long jukebox / compilation mixes (> 15 min) from single-track song queues
+    if (duration > 900) continue;
     const thumbList =
       (item.thumbnail as { contents?: unknown })?.contents ?? item.thumbnails ?? item.thumbnail;
     const artworkUrl = pickBestThumb(thumbList);
@@ -214,12 +216,13 @@ export async function getYtmAudioStream(
 
   try {
     const yt = await getInnertube();
-    let info;
-    try {
-      info = await yt.getInfo(cleanId);
-    } catch {
-      info = await yt.getBasicInfo(cleanId);
-    }
+    const info = await (async () => {
+      try {
+        return await yt.getInfo(cleanId);
+      } catch {
+        return await yt.getBasicInfo(cleanId);
+      }
+    })();
     const adaptive = info.streaming_data?.adaptive_formats ?? [];
     const audioOnly = adaptive
       .filter((f) => Boolean(f.url) && (f.mime_type || '').startsWith('audio/'))

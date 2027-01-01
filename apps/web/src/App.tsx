@@ -61,6 +61,7 @@ import { DEFAULT_THEME_ID, normalizeThemeId } from './data/themes';
 import {
   fetchRadioRecommendations,
   fetchTrackLyrics,
+  isAbortError,
   normalizeTrack,
   resolveTrackStream,
   searchTracks,
@@ -339,6 +340,7 @@ export default function App() {
   // Room (Listen Together) state — inside Settings catalogue
   const roomClientRef = useRef(new ListenTogetherClient());
   const playRequestRef = useRef(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const consecutiveSkipsRef = useRef(0);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [roomStatus, setRoomStatus] = useState<RoomConnectionStatus>('disconnected');
@@ -516,9 +518,11 @@ export default function App() {
       if (nextTrack.streamUrl) {
         audioEngine.preloadNextTrack(nextTrack);
       } else {
-        void resolveTrackStream(nextTrack).then((resolved) => {
-          if (resolved.streamUrl) audioEngine.preloadNextTrack(resolved);
-        });
+        void resolveTrackStream(nextTrack)
+          .then((resolved) => {
+            if (resolved.streamUrl) audioEngine.preloadNextTrack(resolved);
+          })
+          .catch(() => undefined);
       }
     }, 1800);
     return () => clearTimeout(timer);
@@ -767,26 +771,35 @@ export default function App() {
         startPlayback(prepared);
       } else {
         // Immediately stop & clear stale audio so the previous song never keeps playing under new artwork
+        streamAbortRef.current?.abort();
+        const controller = new AbortController();
+        streamAbortRef.current = controller;
         audioEngine.stopAndReset();
         setIsPlaying(false);
-        void resolveTrackStream(prepared).then((resolved) => {
-          if (reqId !== playRequestRef.current) return;
-          if (!resolved.streamUrl) {
-            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
-            consecutiveSkipsRef.current += 1;
-            if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
-              setTimeout(() => {
-                if (reqId === playRequestRef.current) {
-                  setQueueIndex((prevIdx) => (prevIdx + 1) % Math.max(1, queue.length));
-                }
-              }, 250);
-            } else if (consecutiveSkipsRef.current >= 3) {
-              consecutiveSkipsRef.current = 0;
+        void resolveTrackStream(prepared, controller.signal)
+          .then((resolved) => {
+            if (reqId !== playRequestRef.current || controller.signal.aborted) return;
+            if (!resolved.streamUrl) {
+              showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+              consecutiveSkipsRef.current += 1;
+              if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
+                setTimeout(() => {
+                  if (reqId === playRequestRef.current) {
+                    setQueueIndex((prevIdx) => (prevIdx + 1) % Math.max(1, queue.length));
+                  }
+                }, 250);
+              } else if (consecutiveSkipsRef.current >= 3) {
+                consecutiveSkipsRef.current = 0;
+              }
+              return;
             }
-            return;
-          }
-          startPlayback(resolved);
-        });
+            startPlayback(resolved);
+          })
+          .catch((err) => {
+            // Silently ignore aborted requests from switching tracks or re-renders
+            if (isAbortError(err) || controller.signal.aborted) return;
+            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+          });
       }
     },
     [autoplayRadio, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
@@ -816,7 +829,9 @@ export default function App() {
         start(first);
       } else {
         setIsPlaying(false);
-        void resolveTrackStream(first).then(start);
+        void resolveTrackStream(first)
+          .then(start)
+          .catch(() => undefined);
       }
     },
     [broadcastRoomState, recordRecentlyPlayed],
@@ -846,23 +861,31 @@ export default function App() {
         audioEngine.stopAndReset();
         start(prepared);
       } else {
+        streamAbortRef.current?.abort();
+        const controller = new AbortController();
+        streamAbortRef.current = controller;
         audioEngine.stopAndReset();
         setIsPlaying(false);
-        void resolveTrackStream(prepared).then((resolved) => {
-          if (reqId !== playRequestRef.current) return;
-          if (!resolved.streamUrl) {
-            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
-            consecutiveSkipsRef.current += 1;
-            if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
-              loadAndPlayAtIndex((idx + 1) % queue.length);
-            } else {
-              consecutiveSkipsRef.current = 0;
+        void resolveTrackStream(prepared, controller.signal)
+          .then((resolved) => {
+            if (reqId !== playRequestRef.current || controller.signal.aborted) return;
+            if (!resolved.streamUrl) {
+              showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+              consecutiveSkipsRef.current += 1;
+              if (consecutiveSkipsRef.current < 3 && queue.length > 1) {
+                loadAndPlayAtIndex((idx + 1) % queue.length);
+              } else {
+                consecutiveSkipsRef.current = 0;
+              }
+              return;
             }
-            return;
-          }
-          consecutiveSkipsRef.current = 0;
-          start(resolved);
-        });
+            consecutiveSkipsRef.current = 0;
+            start(resolved);
+          })
+          .catch((err) => {
+            if (isAbortError(err) || controller.signal.aborted) return;
+            showVolumeToast(`Couldn't load this track from ${prepared.source}`);
+          });
       }
     },
     [queue, broadcastRoomState, refillRadioIfNeeded, recordRecentlyPlayed],
@@ -905,10 +928,12 @@ export default function App() {
         broadcastRoomState(resolved, audioEngine.getIsPlaying(), resumeAt);
       };
       if (!currentTrack.streamUrl && currentTrack.source !== 'local') {
-        void resolveTrackStream(currentTrack).then((resolved) => {
-          setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
-          startNow(resolved);
-        });
+        void resolveTrackStream(currentTrack)
+          .then((resolved) => {
+            setQueue((prev) => prev.map((t) => (t.id === resolved.id ? resolved : t)));
+            startNow(resolved);
+          })
+          .catch(() => undefined);
       } else {
         audioEngine.play();
         if (!audioEngine.getIsPlaying()) {

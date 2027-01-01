@@ -290,7 +290,9 @@ export async function searchJioSaavn(query: string, limit = 10): Promise<Track[]
         };
       };
       const items = data.data?.results ?? [];
-      const mapped: Track[] = items.map((item) => {
+      const mapped: Track[] = items
+        .filter((item) => Number(item.duration ?? 0) <= 900)
+        .map((item) => {
         const img = item.image?.[item.image.length - 1]?.url ?? '';
         const dl =
           item.downloadUrl?.find((d) => d.quality === '320kbps')?.url ??
@@ -477,7 +479,12 @@ export async function searchYouTubeMusic(query: string, limit = 12): Promise<Tra
     }
   }
 
-  return validItems.map((i) => {
+  return validItems
+    .filter((i) => {
+      const dur = durationMap.get(i.id!.videoId!) || 0;
+      return dur === 0 || dur <= 900;
+    })
+    .map((i) => {
     const videoId = i.id!.videoId!;
     const rawTitle = decodeHtml(i.snippet?.title ?? 'YouTube Track');
     const rawChannel = decodeHtml(i.snippet?.channelTitle ?? 'YouTube Music');
