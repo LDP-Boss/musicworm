@@ -56,6 +56,7 @@ interface Props {
   shuffle: boolean;
   repeat: boolean;
   autoplayRadio: boolean;
+  autoMixActive?: boolean;
   lyrics: LyricsResponse | null;
   lyricScale: number;
   beatSyncEnabled: boolean;
@@ -107,6 +108,7 @@ export function NowPlayingView(props: Props) {
     shuffle,
     repeat,
     autoplayRadio,
+    autoMixActive = false,
     lyrics,
     lyricScale,
     beatSyncEnabled,
@@ -546,6 +548,11 @@ export function NowPlayingView(props: Props) {
               <div className="fp-queue-head">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <strong>Up Next ({queue.length})</strong>
+                  {autoMixActive && autoplayRadio && (
+                    <span className="badge ok" style={{ fontSize: '0.62rem', padding: '2px 7px' }}>
+                      Auto Mix
+                    </span>
+                  )}
                   <button
                     type="button"
                     className={`fp-mini-chip ${shuffle ? 'active' : ''}`}

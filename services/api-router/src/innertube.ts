@@ -277,3 +277,66 @@ export async function getYtmAudioStream(
       : 'YT_STREAM_FAILED',
   };
 }
+
+/**
+ * Fetches YouTube Music "Up Next" radio mix for the exact videoId.
+ * Filters out long jukebox/compilation mixes (> 900s).
+ */
+export async function getYtmUpNext(videoId: string, limit = 16): Promise<Track[]> {
+  const cleanId = videoId.replace(/^yt-/, '').trim();
+  if (!cleanId) return [];
+  try {
+    const yt = await getInnertube();
+    const raw = (await yt.music.getUpNext(cleanId)) as {
+      contents?: Array<{
+        video_id?: string;
+        id?: string;
+        title?: unknown;
+        artists?: Array<{ name?: string }>;
+        author?: { name?: string } | unknown;
+        album?: { name?: string };
+        duration?: unknown;
+        thumbnail?: { contents?: unknown } | unknown;
+        thumbnails?: unknown;
+      }>;
+    };
+    const items = Array.isArray(raw?.contents) ? raw.contents : [];
+    const out: Track[] = [];
+    for (const item of items) {
+      const vid = (item.video_id || item.id || '').trim();
+      if (!vid || vid === cleanId) continue;
+      const title = extractText(item.title);
+      if (!title) continue;
+      const duration = parseDurationSec(item.duration);
+      if (duration > 900) continue; // skip long jukebox mixes
+      const artistList = Array.isArray(item.artists)
+        ? item.artists.map((a) => extractText(a?.name)).filter(Boolean).join(', ')
+        : '';
+      const artist =
+        artistList ||
+        extractText((item.author as { name?: string })?.name ?? item.author) ||
+        'YouTube Music';
+      const album = extractText(item.album?.name) || 'YouTube Music';
+      const thumbList =
+        (item.thumbnail as { contents?: unknown })?.contents ?? item.thumbnails ?? item.thumbnail;
+      const artworkUrl = pickBestThumb(thumbList);
+
+      out.push({
+        id: `yt-${vid}`,
+        sourceId: vid,
+        source: 'youtube',
+        title,
+        artist,
+        album,
+        duration,
+        artworkUrl,
+        externalUrl: `https://music.youtube.com/watch?v=${vid}`,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch (err) {
+    console.warn('[api-router] InnerTube getUpNext failed:', (err as Error)?.message ?? err);
+    return [];
+  }
+}

@@ -65,14 +65,18 @@ import {
 import { EQ_PRESETS } from './data/catalog';
 import { DEFAULT_THEME_ID, normalizeThemeId } from './data/themes';
 import {
-  fetchRadioRecommendations,
+  fetchMixRecommendations,
   fetchTrackLyrics,
   isAbortError,
   normalizeTrack,
   resolveTrackStream,
-  searchTracks,
   subscribeApiDebug,
 } from './lib/api';
+import {
+  filterUnseenMixTracks,
+  getRecentExcludeIds,
+  recordRecentTrack,
+} from './lib/recentHistory';
 import { audioEngine, type AudioFrameStats } from './lib/audioEngine';
 import { applyAlbumArtSync, type ArtworkPalette, extractArtworkPalette } from './lib/colorSync';
 import {
@@ -257,6 +261,7 @@ export default function App() {
   const [autoplayRadio, setAutoplayRadio] = useState<boolean>(() =>
     readWithFallback('opplayer:autoplay', 'musicworm:autoplay', true),
   );
+  const [autoMixActive, setAutoMixActive] = useState(false);
   const [favorites, setFavorites] = useState<Track[]>(() =>
     readWithFallback<Track[]>('opplayer:favorites', 'musicworm:favorites', []).filter(
       (t) => !t.isDemoSynth && t.source !== 'demo',
@@ -677,6 +682,7 @@ export default function App() {
   const recordRecentlyPlayed = useCallback(
     (track: Track) => {
       if (track.isDemoSynth || track.source === 'demo') return;
+      recordRecentTrack(track);
       const trackKey = normalizeSongKey(track.title, track.artist);
       setRecentlyPlayed((prev) => {
         const next = [
@@ -711,8 +717,6 @@ export default function App() {
     [queue, session.displayName],
   );
 
-  const normalizeTrackKey = (t: Track) => normalizeSongKey(t.title, t.artist);
-
   const shuffleList = <T,>(items: T[]): T[] => {
     const arr = [...items];
     for (let i = arr.length - 1; i > 0; i--) {
@@ -724,66 +728,22 @@ export default function App() {
 
   const refillRadioIfNeeded = useCallback(
     async (seed: Track, currentQueueLen: number, idx: number, force = false) => {
-      if (!force && (!autoplayRadio || currentQueueLen - idx - 1 > 2)) return;
+      if (!autoplayRadio && !force) return;
+      if (!force && currentQueueLen - idx - 1 > 2) return;
+      if (seed.source !== 'jiosaavn' && seed.source !== 'youtube') return;
 
-      const seenIds = new Set<string>([
-        seed.id,
-        ...queue.map((t) => t.id),
-        ...recentlyPlayed.map((t) => t.id),
-      ]);
-      const seenKeys = new Set<string>([
-        normalizeTrackKey(seed),
-        ...queue.map(normalizeTrackKey),
-        ...recentlyPlayed.map(normalizeTrackKey),
-      ]);
-
-      const filterFresh = (items: Track[]): Track[] => {
-        const out: Track[] = [];
-        for (const t of items) {
-          const key = normalizeTrackKey(t);
-          if (seenIds.has(t.id) || seenKeys.has(key)) continue;
-          seenIds.add(t.id);
-          seenKeys.add(key);
-          out.push(t);
-        }
-        return out;
-      };
-
-      const radio = await fetchRadioRecommendations(seed, 10);
-      let additions = filterFresh(radio.tracks);
-
-      // If too few unique songs came back, run varied secondary broader queries
-      if (additions.length < 5) {
-        const primaryArtist = seed.artist.split(',')[0].trim();
-        const queries = [
-          primaryArtist ? `${primaryArtist} hits` : '',
-          seed.album && seed.album !== 'Single' ? seed.album : '',
-          seed.language ? `${seed.language} trending songs` : '',
-          youtubeSeeds[0] ?? '',
-          'Telugu melody hits',
-        ].filter(Boolean);
-
-        const searchBatches = await Promise.allSettled(
-          queries.slice(0, 3).map((q) => searchTracks(q, { limit: 12 })),
-        );
-        for (const b of searchBatches) {
-          if (b.status === 'fulfilled') {
-            additions = [...additions, ...filterFresh(b.value.results)];
-          }
-        }
-      }
+      const excludeIds = getRecentExcludeIds([seed, ...queue]);
+      const mixTracks = await fetchMixRecommendations(seed, excludeIds, 12);
+      const additions = filterUnseenMixTracks(mixTracks, seed, queue).slice(0, 10);
 
       if (!additions.length) return;
-      const shuffled = shuffleList(additions).slice(0, 10);
-
+      setAutoMixActive(true);
       setQueue((prev) => {
-        const ids = new Set(prev.map((t) => t.id));
-        const keys = new Set(prev.map(normalizeTrackKey));
-        const safe = shuffled.filter((t) => !ids.has(t.id) && !keys.has(normalizeTrackKey(t)));
+        const safe = filterUnseenMixTracks(additions, seed, prev);
         return safe.length ? [...prev, ...safe] : prev;
       });
     },
-    [autoplayRadio, queue, recentlyPlayed, youtubeSeeds],
+    [autoplayRadio, queue],
   );
 
   const showVolumeToast = useCallback((label: string) => {
@@ -1127,6 +1087,7 @@ export default function App() {
       const sKey = playSessionKeyRef.current;
       if (currentTrack && sKey && completedSessionIdRef.current !== sKey) {
         completedSessionIdRef.current = sKey;
+        recordRecentTrack(currentTrack);
         setListeningStats(recordSongPlayCompleted(currentTrack));
       }
       if (sleepAtEndOfTrackRef.current) {
@@ -1819,6 +1780,7 @@ export default function App() {
                 shuffle={shuffle}
                 repeat={repeat}
                 autoplayRadio={autoplayRadio}
+                autoMixActive={autoMixActive}
                 lyrics={lyrics}
                 lyricScale={appearance.lyricScale}
                 beatSyncEnabled={appearance.beatSync.enabled && !ecoMode}
@@ -2338,7 +2300,7 @@ export default function App() {
         onClose={() => setProfileStatsOpen(false)}
         onPlayTrack={(t) => {
           setPlayingFromLabel('Playing from Top Songs');
-          playTrackNow(t, false);
+          playTrackNow(t, true);
         }}
       />
 

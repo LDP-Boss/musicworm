@@ -7,11 +7,13 @@ import { FALLBACK_CATALOG } from './catalog.js';
 import {
   getYtmAudioStream,
   getYtmSuggestions,
+  getYtmUpNext,
   searchYtmPlaylists,
   searchYtmSongs,
   warmInnertube,
 } from './innertube.js';
 import {
+  buildJioSaavnMix,
   buildRadioQueue,
   cleanMatchArtist,
   cleanMatchTitle,
@@ -689,6 +691,125 @@ app.get('/lyrics', async (c) => {
   return c.json({ ...lyrics, cached: false });
 });
 
+// Smart same-source /mix endpoint for relevant Up Next Auto-Mix queues
+// Strictly returns JioSaavn tracks for source=jiosaavn, YouTube tracks for source=youtube.
+app.get('/mix', async (c) => {
+  const start = Date.now();
+  const source = (c.req.query('source') || 'jiosaavn').toLowerCase() === 'youtube' ? 'youtube' : 'jiosaavn';
+  const rawSourceId = (c.req.query('sourceId') || c.req.query('id') || '').replace(/^(yt-|jio-|js-)/, '').trim();
+  const title = (c.req.query('title') || '').trim();
+  const artist = (c.req.query('artist') || '').trim();
+  const limit = Math.min(20, Math.max(5, Number(c.req.query('limit') || 12)));
+  const excludeList = (c.req.query('exclude') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 80);
+
+  const normTitle = (s: string) =>
+    cleanMatchTitle(s)
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+
+  const seedTitleNorm = normTitle(title);
+  const baseCacheKey = `mix:${source}:${rawSourceId || normTitle(title)}:${normTitle(artist)}`;
+  const cached = cache.get<Track[]>(baseCacheKey);
+
+  const applyExcludeAndShuffle = (pool: Track[]): Track[] => {
+    const excludeSet = new Set(
+      [...excludeList, rawSourceId]
+        .filter(Boolean)
+        .flatMap((id) => [id, id.replace(/^(yt-|jio-|js-)/, '')]),
+    );
+    const seenIds = new Set<string>();
+    const seenTitles = new Set<string>();
+    const filtered: Track[] = [];
+    for (const t of pool) {
+      if (t.source !== source) continue;
+      if (t.duration > 900) continue;
+      const rid = (t.sourceId || t.id).replace(/^(yt-|jio-|js-)/, '').trim();
+      const tk = normTitle(t.title);
+      if (excludeSet.has(t.id) || (rid && excludeSet.has(rid))) continue;
+      if (
+        seedTitleNorm.length >= 3 &&
+        (tk === seedTitleNorm || tk.includes(seedTitleNorm) || seedTitleNorm.includes(tk))
+      ) {
+        continue;
+      }
+      if ((rid && seenIds.has(rid)) || (tk.length >= 3 && seenTitles.has(tk))) continue;
+      if (rid) seenIds.add(rid);
+      if (tk.length >= 3) seenTitles.add(tk);
+      filtered.push(t);
+    }
+    // Preserve top 3 most relevant matches, lightly shuffle the rest for freshness
+    const head = filtered.slice(0, 3);
+    const tail = [...filtered.slice(3)];
+    for (let i = tail.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [tail[i], tail[j]] = [tail[j], tail[i]];
+    }
+    return [...head, ...tail].slice(0, limit);
+  };
+
+  if (cached && cached.length > 0) {
+    c.header('X-Cache', 'HIT');
+    return c.json({
+      source,
+      seedId: rawSourceId,
+      tracks: applyExcludeAndShuffle(cached),
+      cached: true,
+      latencyMs: Date.now() - start,
+    });
+  }
+
+  let freshPool: Track[] = [];
+  if (source === 'jiosaavn') {
+    freshPool = await buildJioSaavnMix({
+      sourceId: rawSourceId,
+      title,
+      artist,
+      excludeIds: excludeList,
+      limit: 20,
+    });
+  } else {
+    // YouTube: try yt.music.getUpNext(videoId) first, then related YouTube Data API search
+    if (rawSourceId) {
+      freshPool = await getYtmUpNext(rawSourceId, 20);
+    }
+    if (freshPool.length < 5) {
+      const primaryArtist = cleanMatchArtist(artist.split(',')[0] || artist).trim();
+      const q = primaryArtist ? `${primaryArtist} songs` : `${cleanMatchTitle(title)} similar songs`;
+      try {
+        const ytmSearch = await searchYtmSongs(q, 14);
+        freshPool.push(...ytmSearch);
+      } catch {
+        // fallback below
+      }
+      if (freshPool.length < 5 && process.env.YOUTUBE_API_KEY) {
+        try {
+          const ytDataApi = await searchYouTubeMusic(q, 14);
+          freshPool.push(...ytDataApi);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  if (freshPool.length > 0) {
+    cache.set(baseCacheKey, freshPool, 10 * MINUTE_MS);
+  }
+
+  c.header('X-Cache', 'MISS');
+  return c.json({
+    source,
+    seedId: rawSourceId,
+    tracks: applyExcludeAndShuffle(freshPool),
+    cached: false,
+    latencyMs: Date.now() - start,
+  });
+});
+
 // Autoplay Radio (Last.fm similar + JioSaavn radio, deduplicated)
 app.get('/radio', async (c) => {
   const seedId = (c.req.query('seedId') || '').trim();
@@ -999,6 +1120,7 @@ app.notFound((c) => {
       available: [
         '/health',
         '/recommendations',
+        '/mix',
         '/search',
         '/youtube-music',
         '/stream',

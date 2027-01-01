@@ -526,6 +526,35 @@ export async function fetchTrackLyrics(track: Track): Promise<LyricsResponse> {
   }
 }
 
+export async function fetchMixRecommendations(
+  seed: Track,
+  excludeIds: string[],
+  limit = 12,
+): Promise<Track[]> {
+  const source = seed.source === 'youtube' ? 'youtube' : 'jiosaavn';
+  const rawSourceId = stripSourcePrefix(seed.sourceId || seed.id);
+  const params = new URLSearchParams({
+    source,
+    sourceId: rawSourceId,
+    title: seed.title,
+    artist: seed.artist,
+    limit: String(limit),
+  });
+  if (excludeIds.length > 0) {
+    params.set('exclude', excludeIds.slice(0, 80).join(','));
+  }
+  try {
+    const res = await fetchJsonWithLog<{ tracks?: Track[] }>(`/mix?${params.toString()}`, {
+      timeoutMs: 12_000,
+    });
+    return (res.tracks ?? [])
+      .filter((t) => !t.isDemoSynth && t.source === source)
+      .map(normalizeTrack);
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchRadioRecommendations(seed: Track, limit = 8): Promise<RadioResponse> {
   try {
     const params = new URLSearchParams({

@@ -482,6 +482,91 @@ export async function fetchDiversifiedRecommendations(options: {
   };
 }
 
+/**
+ * Generates a same-source JioSaavn related mix based on the currently playing track's
+ * primary artist and vibe/mood keywords across rotated pages, upgrading art to 500x500
+ * and strictly filtering out the seed title + any excluded IDs.
+ */
+export async function buildJioSaavnMix(options: {
+  sourceId?: string;
+  title: string;
+  artist: string;
+  excludeIds?: string[];
+  limit?: number;
+}): Promise<Track[]> {
+  const limit = Math.min(20, Math.max(5, options.limit ?? 14));
+  const primaryArtist = cleanMatchArtist(options.artist.split(',')[0] || options.artist).trim();
+  const seedTitleNorm = normalizeDedupTitleKey(options.title);
+  const cleanSeedId = (options.sourceId || '').replace(/^(jio-|js-|yt-)/, '').trim();
+
+  const pageA = (Math.floor(Date.now() / (8 * 60 * 1000)) % 3) + 1;
+  const pageB = (pageA % 4) + 1;
+  const queries = [
+    primaryArtist ? `${primaryArtist} hits` : '',
+    primaryArtist ? `${primaryArtist} melody songs` : '',
+    cleanMatchTitle(options.title) ? `${cleanMatchTitle(options.title)} radio` : '',
+    'melody trending hits',
+  ].filter(Boolean);
+
+  const settled = await Promise.allSettled([
+    ...queries.slice(0, 2).map((q, i) => searchJioSaavn(q, 10, i === 0 ? pageA : pageB)),
+    queries[2] ? searchJioSaavn(queries[2], 8, 1) : Promise.resolve([]),
+  ]);
+
+  const raw: Track[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value.length > 0) {
+      raw.push(...r.value);
+    }
+  }
+
+  const excludeRawIds = new Set(
+    [
+      ...(options.excludeIds ?? []),
+      cleanSeedId,
+    ]
+      .map((id) => id.trim())
+      .filter(Boolean)
+      .flatMap((id) => [id, id.replace(/^(yt-|jio-|js-)/, '')]),
+  );
+
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: Track[] = [];
+
+  for (const t of raw) {
+    if (t.source !== 'jiosaavn') continue;
+    const rawId = (t.sourceId || t.id).replace(/^(jio-|js-|yt-)/, '').trim();
+    const tKey = normalizeDedupTitleKey(t.title);
+    const aKey = normalizeDedupArtistKey(t.artist);
+    const combo = `${tKey}::${aKey}`;
+
+    if (excludeRawIds.has(t.id) || (rawId && excludeRawIds.has(rawId))) continue;
+    // Prevent live/remix/lyrical duplicates of the exact same seed song
+    if (
+      seedTitleNorm.length >= 3 &&
+      (tKey === seedTitleNorm || tKey.includes(seedTitleNorm) || seedTitleNorm.includes(tKey))
+    ) {
+      continue;
+    }
+    if ((rawId && seenIds.has(rawId)) || (tKey.length >= 2 && seenKeys.has(combo))) continue;
+
+    if (rawId) seenIds.add(rawId);
+    if (tKey.length >= 2) seenKeys.add(combo);
+
+    out.push({
+      ...t,
+      sourceId: rawId || t.sourceId,
+      artworkUrl: upgradeJioSaavnArtwork(t.artworkUrl),
+    });
+  }
+
+  // Keep top 3 most relevant artist matches at the front; lightly shuffle the rest
+  const head = out.slice(0, 3);
+  const tail = shuffleTracks(out.slice(3));
+  return [...head, ...tail].slice(0, limit);
+}
+
 export async function fetchJioSaavnSongById(songId: string): Promise<Track | null> {
   const cleanId = songId.replace(/^jio-/, '').trim();
   if (!cleanId) return null;
