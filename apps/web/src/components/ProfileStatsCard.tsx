@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { Play, Sparkles, X } from 'lucide-react';
+import { Leaf, Play, Sparkles, X } from 'lucide-react';
 import type { Track } from '@have-n/shared';
 import { EMPTY_ARTWORK_URL } from '../data/catalog';
 import {
@@ -31,6 +31,8 @@ export function ProfileStatsModal({
   profile,
   stats,
   avatarUrl,
+  efficiencyMode = false,
+  onToggleEfficiencyMode,
   onClose,
   onPlayTrack,
 }: {
@@ -38,6 +40,8 @@ export function ProfileStatsModal({
   profile: UserProfile | null;
   stats: ListeningStats;
   avatarUrl?: string;
+  efficiencyMode?: boolean;
+  onToggleEfficiencyMode?: () => void;
   onClose: () => void;
   onPlayTrack: (t: Track) => void;
 }) {
@@ -89,6 +93,37 @@ export function ProfileStatsModal({
             <span>Songs Completed</span>
           </div>
         </div>
+
+        {/* Efficiency Mode Toggle */}
+        {onToggleEfficiencyMode && (
+          <div className={`ps-efficiency-row ${efficiencyMode ? 'active' : ''}`}>
+            <div className="ps-efficiency-meta">
+              <div className="ps-efficiency-title">
+                <Leaf size={14} color={efficiencyMode ? '#34d399' : 'var(--bg-accent)'} />
+                <strong>Efficiency Mode</strong>
+                {efficiencyMode && (
+                  <span className="eco-pill-badge">
+                    <Leaf size={10} /> ON
+                  </span>
+                )}
+              </div>
+              <span>Reduces blur, visualizer FPS &amp; syncs to save battery.</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={efficiencyMode}
+              aria-label="Toggle Efficiency Mode"
+              className={`efficiency-switch ${efficiencyMode ? 'on' : ''}`}
+              onClick={() => {
+                hapticLight();
+                onToggleEfficiencyMode();
+              }}
+            >
+              <span className="efficiency-switch-thumb" />
+            </button>
+          </div>
+        )}
 
         {/* Top 5 Most Listened Songs */}
         <div className="ps-section">

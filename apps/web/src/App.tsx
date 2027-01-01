@@ -6,6 +6,7 @@ import {
   Disc3,
   Download,
   Heart,
+  Leaf,
   Library,
   ListMusic,
   Loader2,
@@ -48,6 +49,7 @@ import { ParticleCanvas } from './components/ParticleCanvas';
 import { ProfileStatsModal } from './components/ProfileStatsCard';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { WelcomeModal } from './components/WelcomeModal';
+import { useEfficiencyMode } from './hooks/useEfficiencyMode';
 import {
   flushListeningStats,
   formatListenTime,
@@ -309,7 +311,13 @@ export default function App() {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
   const [listeningStats, setListeningStats] = useState<ListeningStats>(() => loadListeningStats());
-  const [lowBattery, setLowBattery] = useState(false);
+  const {
+    efficiencyMode,
+    setEfficiencyMode,
+    toggleEfficiencyMode,
+    lowBatteryNudge,
+    dismissLowBatteryNudge,
+  } = useEfficiencyMode();
   const [profileStatsOpen, setProfileStatsOpen] = useState(false);
   const [dailyGreeting, setDailyGreeting] = useState<string | null>(null);
   const completedSessionIdRef = useRef<string | null>(null);
@@ -356,49 +364,7 @@ export default function App() {
 
   const currentTrack: Track | null = queueIndex >= 0 ? queue[queueIndex] ?? null : null;
   const isFullscreenPlayer = activeView === 'now-playing';
-  const ecoMode = appearance.themeId === 'default' || lowBattery;
-
-  // Automatic Battery Saver / Eco detection via Battery Status API (safely guarded)
-  useEffect(() => {
-    const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{
-        level: number;
-        charging: boolean;
-        addEventListener?: (type: string, listener: () => void) => void;
-        removeEventListener?: (type: string, listener: () => void) => void;
-      }>;
-    };
-    if (typeof nav?.getBattery !== 'function') return;
-    let disposed = false;
-    let batteryRef: {
-      level: number;
-      charging: boolean;
-      addEventListener?: (type: string, listener: () => void) => void;
-      removeEventListener?: (type: string, listener: () => void) => void;
-    } | null = null;
-
-    const updateBattery = () => {
-      if (disposed || !batteryRef) return;
-      setLowBattery(batteryRef.level <= 0.2 && !batteryRef.charging);
-    };
-
-    void nav
-      .getBattery()
-      .then((bat) => {
-        if (disposed) return;
-        batteryRef = bat;
-        updateBattery();
-        bat.addEventListener?.('levelchange', updateBattery);
-        bat.addEventListener?.('chargingchange', updateBattery);
-      })
-      .catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      batteryRef?.removeEventListener?.('levelchange', updateBattery);
-      batteryRef?.removeEventListener?.('chargingchange', updateBattery);
-    };
-  }, []);
+  const ecoMode = efficiencyMode || appearance.themeId === 'default';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-eco', ecoMode ? 'true' : 'false');
@@ -1607,7 +1573,14 @@ export default function App() {
                 className="sidebar-profile-avatar"
               />
               <div className="sidebar-profile-meta">
-                <strong>{userProfile?.display_name || listeningStats.display_name}</strong>
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span>{userProfile?.display_name || listeningStats.display_name}</span>
+                  {efficiencyMode && (
+                    <span className="eco-pill-badge" title="Efficiency Mode active">
+                      <Leaf size={9} /> ECO
+                    </span>
+                  )}
+                </strong>
                 <span>
                   {formatListenTime(listeningStats.totalPlaytimeSeconds)} · {listeningStats.songsCompletedCount} done
                 </span>
@@ -1637,6 +1610,11 @@ export default function App() {
                 >
                   <Users size={13} color="#34d399" /> {roomCode}
                 </button>
+              )}
+              {efficiencyMode && (
+                <span className="eco-pill-badge mobile-eco-badge" title="Efficiency Mode active">
+                  <Leaf size={10} /> ECO
+                </span>
               )}
               {debugOpen && (
                 <button type="button" className="icon-btn active" style={{ width: 32, height: 32 }} onClick={() => setDebugOpen(false)} title="Hide Debug">
@@ -2342,12 +2320,40 @@ export default function App() {
         profile={userProfile}
         stats={listeningStats}
         avatarUrl={session.avatarUrl}
+        efficiencyMode={efficiencyMode}
+        onToggleEfficiencyMode={toggleEfficiencyMode}
         onClose={() => setProfileStatsOpen(false)}
         onPlayTrack={(t) => {
           setPlayingFromLabel('Playing from Top Songs');
           playTrackNow(t, false);
         }}
       />
+
+      {lowBatteryNudge && !efficiencyMode && (
+        <div className="eco-nudge-toast" role="status" aria-live="polite">
+          <Leaf size={15} color="#34d399" />
+          <span>Battery low — enable Efficiency Mode?</span>
+          <button
+            type="button"
+            className="chip active"
+            style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+            onClick={() => {
+              hapticLight();
+              setEfficiencyMode(true);
+            }}
+          >
+            Enable
+          </button>
+          <button
+            type="button"
+            className="eco-nudge-close"
+            onClick={dismissLowBatteryNudge}
+            aria-label="Dismiss battery notice"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* First-Time Onboarding Modal (only shown when no opplayer_profile exists) */}
       {!userProfile && !isNotFound && (

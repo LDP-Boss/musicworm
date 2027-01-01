@@ -3571,7 +3571,7 @@ html[data-nav-anim='off'] .fp-sheet {
 }
 
 /* ==========================================================================
-   Automatic Eco / Battery Saver Mode (Lite Mode or Battery <= 20% unplugged)
+   Automatic Eco / Persistent Efficiency Mode (data-efficiency="on" or data-eco="true")
    ========================================================================== */
 [data-eco='true'] .mw-sidebar,
 [data-eco='true'] .mw-mini-player,
@@ -3583,20 +3583,156 @@ html[data-nav-anim='off'] .fp-sheet {
 [data-eco='true'] .search-suggest-dropdown,
 [data-eco='true'] .mini-popover,
 [data-eco='true'] .fp-sheet,
-[data-eco='true'] .profile-stats-sheet {
+[data-eco='true'] .profile-stats-sheet,
+[data-efficiency='on'] .mw-sidebar,
+[data-efficiency='on'] .mw-mini-player,
+[data-efficiency='on'] .mw-bottom-dock,
+[data-efficiency='on'] .mw-topbar,
+[data-efficiency='on'] .settings-drawer,
+[data-efficiency='on'] .lyrics-panel,
+[data-efficiency='on'] .np-queue-panel,
+[data-efficiency='on'] .search-suggest-dropdown,
+[data-efficiency='on'] .mini-popover,
+[data-efficiency='on'] .fp-sheet,
+[data-efficiency='on'] .profile-stats-sheet {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background: var(--bg-surface-strong, rgba(16, 19, 28, 0.94)) !important;
+  border-color: var(--border-color);
 }
 
 [data-eco='true'] .bg-pattern,
-[data-eco='true'] .wallpaper-layer {
+[data-eco='true'] .wallpaper-layer,
+[data-efficiency='on'] .bg-pattern,
+[data-efficiency='on'] .wallpaper-layer {
   animation: none !important;
   transition: none !important;
 }
 
-[data-eco='true'] .fp-vinyl-disc {
+[data-eco='true'] .fp-vinyl-disc,
+[data-efficiency='on'] .fp-vinyl-disc {
   animation-duration: 18s;
+}
+
+[data-efficiency='on'] .dock-sliding-pill,
+[data-efficiency='on'] .mw-bottom-dock .dock-nav-btn,
+[data-efficiency='on'] .view-enter {
+  transition-duration: 140ms !important;
+  animation-duration: 140ms !important;
+}
+
+/* Efficiency Mode Toggle & Pill Badge */
+.ps-efficiency-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 14px);
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+}
+.ps-efficiency-row.active {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+.ps-efficiency-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ps-efficiency-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.86rem;
+}
+.ps-efficiency-meta > span {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.eco-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+}
+.mobile-eco-badge {
+  display: inline-flex;
+}
+@media (min-width: 1024px) {
+  .mobile-eco-badge {
+    display: none;
+  }
+}
+
+.efficiency-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.efficiency-switch.on {
+  background: #10b981;
+  border-color: #34d399;
+}
+.efficiency-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  transition: transform 0.18s ease;
+}
+.efficiency-switch.on .efficiency-switch-thumb {
+  transform: translateX(20px);
+}
+
+.eco-nudge-toast {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  max-width: calc(100vw - 24px);
+}
+.eco-nudge-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
 }
 
 /* ==========================================================================

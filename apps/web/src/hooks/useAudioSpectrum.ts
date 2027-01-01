@@ -33,7 +33,7 @@ export function useAudioSpectrum(isPlaying: boolean, barCount = 32, ecoMode = fa
     let rafId: number | null = null;
     let disposed = false;
     let lastFrameTs = 0;
-    const minFrameGapMs = ecoMode ? 42 : 0; // ~24 FPS in Eco / Lite / low-battery mode
+    const minFrameGapMs = ecoMode ? 50 : 0; // ~20 FPS in Efficiency Mode
 
     const applyBarScales = (values: number[]) => {
       const nodes = barRefs.current;

@@ -54,6 +54,14 @@ class OpplayerAudioEngine {
   };
   private crossfadeTimer: number | null = null;
   private suspendTimer: number | null = null;
+  private efficiencyMode = false;
+
+  public setEfficiencyMode(enabled: boolean): void {
+    this.efficiencyMode = enabled;
+    if (enabled && !this.isPlaying && this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => undefined);
+    }
+  }
 
   /**
    * Single shared AudioContext pipeline:
@@ -106,8 +114,18 @@ class OpplayerAudioEngine {
   }
 
   private scheduleContextSuspend(): void {
-    if (this.suspendTimer !== null) clearTimeout(this.suspendTimer);
-    // Suspend AudioContext after ~5s idle/paused so the DSP graph burns zero CPU
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+    // In Efficiency Mode, suspend AudioContext immediately on pause so DSP burns zero CPU
+    if (this.efficiencyMode) {
+      if (!this.isPlaying && this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => undefined);
+      }
+      return;
+    }
+    // Otherwise suspend after ~5s idle/paused
     this.suspendTimer = window.setTimeout(() => {
       this.suspendTimer = null;
       if (!this.isPlaying && this.ctx && this.ctx.state === 'running') {

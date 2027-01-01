@@ -174,15 +174,23 @@ export function loadListeningStats(profile?: UserProfile | null): ListeningStats
   };
 }
 
-// In-memory write batching so mobile flash storage & cellular/Wi-Fi radios can sleep
-const LOCAL_FLUSH_INTERVAL_MS = 30_000;
-const REMOTE_SYNC_DEBOUNCE_MS = 150_000; // 2.5 minutes
+// In-memory write batching so mobile flash storage & cellular/Wi-Fi radios can sleep.
+// Efficiency Mode stretches flushes to 60s local / 5m remote Supabase sync.
+const NORMAL_LOCAL_FLUSH_MS = 30_000;
+const ECO_LOCAL_FLUSH_MS = 60_000;
+const NORMAL_REMOTE_SYNC_MS = 150_000; // 2.5 minutes
+const ECO_REMOTE_SYNC_MS = 300_000; // 5 minutes
 
+let analyticsEfficiencyMode = false;
 let memStatsCache: ListeningStats | null = null;
 let lastLocalFlushMs = 0;
 let lastRemoteSyncMs = 0;
 let dirtyLocal = false;
 let dirtyRemote = false;
+
+export function setAnalyticsEfficiencyMode(enabled: boolean): void {
+  analyticsEfficiencyMode = enabled;
+}
 
 export function saveListeningStats(stats: ListeningStats): void {
   memStatsCache = stats;
@@ -209,7 +217,8 @@ export function flushListeningStats(forceRemoteSync = false): ListeningStats {
       // ignore storage errors
     }
   }
-  if (dirtyRemote && (forceRemoteSync || now - lastRemoteSyncMs >= REMOTE_SYNC_DEBOUNCE_MS)) {
+  const remoteDebounceMs = analyticsEfficiencyMode ? ECO_REMOTE_SYNC_MS : NORMAL_REMOTE_SYNC_MS;
+  if (dirtyRemote && (forceRemoteSync || now - lastRemoteSyncMs >= remoteDebounceMs)) {
     lastRemoteSyncMs = now;
     dirtyRemote = false;
     void syncAnalyticsToBackend(stats);
@@ -249,7 +258,8 @@ export function recordListeningSeconds(deltaSeconds: number, track?: Track | nul
   dirtyRemote = true;
 
   const now = Date.now();
-  if (now - lastLocalFlushMs >= LOCAL_FLUSH_INTERVAL_MS) {
+  const localFlushMs = analyticsEfficiencyMode ? ECO_LOCAL_FLUSH_MS : NORMAL_LOCAL_FLUSH_MS;
+  if (now - lastLocalFlushMs >= localFlushMs) {
     return flushListeningStats(false);
   }
   return next;
