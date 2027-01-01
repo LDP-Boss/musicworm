@@ -9,6 +9,11 @@ import {
   type SongPlayStat,
   type UserProfile,
 } from '../lib/analytics';
+import {
+  VISUALIZER_STYLE_LABELS,
+  VISUALIZER_STYLES,
+  type VisualizerStyle,
+} from '../hooks/useAudioSpectrum';
 import { cleanArtistLabel, cleanSongTitle } from '../lib/format';
 import { hapticLight } from '../lib/haptics';
 
@@ -33,6 +38,8 @@ export function ProfileStatsModal({
   avatarUrl,
   efficiencyMode = false,
   onToggleEfficiencyMode,
+  visualizerStyle = 'bars',
+  onSelectVisualizerStyle,
   onClose,
   onPlayTrack,
 }: {
@@ -42,6 +49,8 @@ export function ProfileStatsModal({
   avatarUrl?: string;
   efficiencyMode?: boolean;
   onToggleEfficiencyMode?: () => void;
+  visualizerStyle?: VisualizerStyle;
+  onSelectVisualizerStyle?: (style: VisualizerStyle) => void;
   onClose: () => void;
   onPlayTrack: (t: Track) => void;
 }) {
@@ -122,6 +131,35 @@ export function ProfileStatsModal({
             >
               <span className="efficiency-switch-thumb" />
             </button>
+          </div>
+        )}
+
+        {/* Visualizer Style Selector (Bars, Wave, Orb, Dots, Glow) */}
+        {onSelectVisualizerStyle && (
+          <div className="ps-section ps-viz-section">
+            <div className="ps-section-title">
+              Visualizer Style {efficiencyMode ? '(Auto: Glow in Efficiency Mode)' : ''}
+            </div>
+            <div className="ps-viz-row" role="group" aria-label="Mini player visualizer style">
+              {VISUALIZER_STYLES.map((styleId) => {
+                const isActive = visualizerStyle === styleId;
+                return (
+                  <button
+                    key={styleId}
+                    type="button"
+                    className={`chip ${isActive ? 'active' : ''}`}
+                    style={{ padding: '5px 11px', fontSize: '0.72rem' }}
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      hapticLight();
+                      onSelectVisualizerStyle(styleId);
+                    }}
+                  >
+                    {VISUALIZER_STYLE_LABELS[styleId]}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

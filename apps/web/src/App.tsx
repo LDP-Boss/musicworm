@@ -49,6 +49,13 @@ import { ParticleCanvas } from './components/ParticleCanvas';
 import { ProfileStatsModal } from './components/ProfileStatsCard';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { WelcomeModal } from './components/WelcomeModal';
+import {
+  getNextVisualizerStyle,
+  loadVisualizerStyle,
+  saveVisualizerStyle,
+  VISUALIZER_STYLE_LABELS,
+  type VisualizerStyle,
+} from './hooks/useAudioSpectrum';
 import { useEfficiencyMode } from './hooks/useEfficiencyMode';
 import {
   flushListeningStats,
@@ -323,6 +330,9 @@ export default function App() {
     lowBatteryNudge,
     dismissLowBatteryNudge,
   } = useEfficiencyMode();
+  const [visualizerStyle, setVisualizerStyleState] = useState<VisualizerStyle>(() =>
+    loadVisualizerStyle(),
+  );
   const [profileStatsOpen, setProfileStatsOpen] = useState(false);
   const [dailyGreeting, setDailyGreeting] = useState<string | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -1852,6 +1862,11 @@ export default function App() {
         {currentTrack && !isFullscreenPlayer && (
           <footer
             className="mw-mini-player interactive"
+            style={
+              artworkPalette?.primary
+                ? ({ '--lyrics-accent': artworkPalette.primary } as React.CSSProperties)
+                : undefined
+            }
             role="button"
             tabIndex={0}
             aria-label={`Open fullscreen player for ${currentTrack.title}`}
@@ -1867,7 +1882,19 @@ export default function App() {
               }
             }}
           >
-            <MiniSpectrumCanvas bars={audioStats.bars} isPlaying={isPlaying} ecoMode={ecoMode} />
+            <MiniSpectrumCanvas
+              bars={audioStats.bars}
+              isPlaying={isPlaying}
+              ecoMode={ecoMode}
+              style={visualizerStyle}
+              accentColor={artworkPalette?.primary}
+              onCycleStyle={() => {
+                const next = getNextVisualizerStyle(visualizerStyle);
+                setVisualizerStyleState(next);
+                saveVisualizerStyle(next);
+                showVolumeToast(`Visualizer: ${VISUALIZER_STYLE_LABELS[next]}`);
+              }}
+            />
 
             <div className="mini-left">
               <img className="mini-thumb" src={currentTrack.artworkUrl} alt={cleanSongTitle(currentTrack.title)} />
@@ -2297,6 +2324,12 @@ export default function App() {
         avatarUrl={session.avatarUrl}
         efficiencyMode={efficiencyMode}
         onToggleEfficiencyMode={toggleEfficiencyMode}
+        visualizerStyle={visualizerStyle}
+        onSelectVisualizerStyle={(nextStyle) => {
+          setVisualizerStyleState(nextStyle);
+          saveVisualizerStyle(nextStyle);
+          showVolumeToast(`Visualizer: ${VISUALIZER_STYLE_LABELS[nextStyle]}`);
+        }}
         onClose={() => setProfileStatsOpen(false)}
         onPlayTrack={(t) => {
           setPlayingFromLabel('Playing from Top Songs');

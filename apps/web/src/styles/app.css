@@ -1016,10 +1016,99 @@ button {
   flex: 1 1 0;
   height: 82%;
   border-radius: 4px 4px 0 0;
-  background: linear-gradient(180deg, var(--bg-accent) 0%, var(--bg-accent-2, #818cf8) 100%);
+  background: linear-gradient(180deg, var(--lyrics-accent, var(--bg-accent)) 0%, var(--bg-accent-2, #818cf8) 100%);
   transform-origin: bottom center;
   transform: scaleY(0.12);
   will-change: transform;
+}
+
+.mini-orb-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
+}
+.mini-orb-halo {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--lyrics-accent, var(--bg-accent)) 72%, transparent) 0%,
+    color-mix(in srgb, var(--lyrics-accent, var(--bg-accent)) 28%, transparent) 52%,
+    transparent 76%
+  );
+  transform: translateZ(0) scale(1);
+  opacity: 0.14;
+  will-change: transform, opacity;
+}
+
+.mini-glow-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.mini-glow-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--lyrics-accent, var(--bg-accent)) 35%,
+    var(--bg-accent-2, #818cf8) 65%,
+    transparent 100%
+  );
+  transform-origin: center bottom;
+  transform: translateZ(0) scaleX(0.25);
+  opacity: 0.12;
+  will-change: transform, opacity;
+  box-shadow: 0 0 18px var(--lyrics-accent, var(--bg-accent));
+}
+
+.mini-viz-cycle-btn {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 12;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.48);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  line-height: 1;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.mini-viz-cycle-btn:hover {
+  color: #ffffff;
+  border-color: var(--lyrics-accent, var(--bg-accent));
+  background: color-mix(in srgb, var(--lyrics-accent, var(--bg-accent)) 22%, rgba(15, 23, 42, 0.75));
+}
+
+.ps-viz-section {
+  gap: 8px;
+}
+.ps-viz-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .mini-left,
