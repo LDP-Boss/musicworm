@@ -938,7 +938,82 @@ export async function fetchLyrics(
     // Continue to YouTube Music InnerTube
   }
 
-  // 2. YouTube Music InnerTube lyrics using exact playing videoId
+  // 2a. NetEase Cloud Music fallback (often carries time-synced LRC for tracks missing on LRCLIB!)
+  try {
+    const neQuery = `${cleanedTitle} ${cleanedArtist}`.trim();
+    const neSearchRes = await safeFetch(
+      `https://music.163.com/api/search/get?s=${encodeURIComponent(neQuery)}&type=1&limit=3`,
+      { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' } },
+      4000,
+      0,
+    );
+    if (neSearchRes.ok) {
+      const neJson = (await neSearchRes.json()) as {
+        result?: { songs?: Array<{ id?: number }> };
+      };
+      const neSongId = neJson.result?.songs?.[0]?.id;
+      if (neSongId) {
+        const neLrcRes = await safeFetch(
+          `https://music.163.com/api/song/lyric?id=${neSongId}&lv=1&tv=-1`,
+          { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' } },
+          4000,
+          0,
+        );
+        if (neLrcRes.ok) {
+          const lrcJson = (await neLrcRes.json()) as { lrc?: { lyric?: string } };
+          const rawLrc = lrcJson.lrc?.lyric || '';
+          if (rawLrc) {
+            const parsed = parseLrc(rawLrc);
+            if (parsed.length > 0) {
+              return {
+                trackId,
+                title,
+                artist,
+                source: 'netease',
+                synced: true,
+                lines: parsed,
+              };
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Continue to JioSaavn lyrics fallback
+  }
+
+  // 2b. JioSaavn lyrics fallback (when playing a JioSaavn trackId)
+  if (trackId?.startsWith('jio-') || trackId?.startsWith('js-')) {
+    try {
+      const rawJioId = trackId.replace(/^(jio-|js-)/, '').trim();
+      const base = env.JIOSAAVN_API_BASE || 'https://saavn.dev/api';
+      const jioRes = await safeFetch(
+        `${base}/songs/${encodeURIComponent(rawJioId)}/lyrics`,
+        { headers: BROWSER_JIOSAAVN_HEADERS },
+        3500,
+        0,
+      );
+      if (jioRes.ok) {
+        const jioJson = (await jioRes.json()) as { data?: { lyrics?: string } };
+        const txt = decodeHtml((jioJson.data?.lyrics || '').replace(/<br\s*\/?>/gi, '\n')).trim();
+        if (txt.length > 20) {
+          return {
+            trackId,
+            title,
+            artist,
+            source: 'jiosaavn',
+            synced: false,
+            lines: plainTextToLines(txt),
+            plainLyrics: txt,
+          };
+        }
+      }
+    } catch {
+      // Continue to YouTube Music
+    }
+  }
+
+  // 3. YouTube Music InnerTube lyrics using exact playing videoId
   const exactYtId = videoId || (trackId?.startsWith('yt-') ? trackId.replace(/^yt-/, '') : '');
   if (exactYtId) {
     const ytmText = await getYtmLyrics(exactYtId);

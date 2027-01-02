@@ -428,8 +428,20 @@ interface AutoMix {
 /* ==========================================================================
    DISCOVER / HOME VIEW (Last Played, Relevant Songs, Auto-Mixed Playlists)
    ========================================================================== */
-const HOME_RECS_CACHE_KEY = 'opplayer_home_recs_v2';
-const HOME_RECS_TTL_MS = 12 * 60 * 1000;
+const HOME_RECS_CACHE_KEY = 'opplayer_home_recs_v3';
+const USER_INTERESTS_KEY = 'opplayer_interests_v1';
+const HOME_RECS_TTL_MS = 18 * 60 * 1000;
+
+function readSavedInterests(): string[] {
+  try {
+    const raw = localStorage.getItem(USER_INTERESTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
 
 interface CachedHomeRecs {
   seedQuery: string;
@@ -522,16 +534,16 @@ export function DiscoverView({
   const [refreshTick, setRefreshTick] = useState(0);
   const [viewMode, setViewMode] = useState<CardViewMode>(() => loadCardViewMode());
 
+  // Lock Home recommendations strictly to user's saved interests/languages/favorite artists
+  // (opplayer_interests_v1 + onboarding genres + YouTube Music seeds) — NEVER the last played song!
+  const lockedInterests = useMemo(() => {
+    const stored = readSavedInterests();
+    return [...new Set([...stored, ...(userInterests ?? []), ...youtubeSeeds])].slice(0, 10);
+  }, [userInterests, youtubeSeeds]);
+
   const seedSignature = useMemo(
-    () =>
-      [
-        ...(youtubeSeeds.slice(0, 2)),
-        ...(topArtists?.slice(0, 3) ?? []),
-        ...(userInterests?.slice(0, 4) ?? []),
-      ]
-        .join('|')
-        .toLowerCase(),
-    [youtubeSeeds, topArtists, userInterests],
+    () => lockedInterests.join('|').toLowerCase(),
+    [lockedInterests],
   );
 
   useEffect(() => {
@@ -544,7 +556,7 @@ export function DiscoverView({
       Date.now() - stored.savedAt < HOME_RECS_TTL_MS &&
       (stored.recommended.length > 0 || stored.trending.length > 0);
 
-    // If reopening within the short rotation TTL and user didn't click Refresh, render cached instantly
+    // If reopening within TTL and user didn't click Refresh, render cached instantly
     if (isFresh && refreshTick === 0) {
       setRecommended(dedupeHomeTracks(stored.recommended));
       setTrending(dedupeHomeTracks(stored.trending));
@@ -556,21 +568,12 @@ export function DiscoverView({
       setLoading(true);
     }
 
-    const recentRawIds = recentlyPlayed.map((t) => t.sourceId || t.id);
-    const mergedInterests = [
-      ...new Set([...(userInterests ?? []), ...youtubeSeeds]),
-    ].slice(0, 8);
-    const mergedArtists = [
-      ...new Set([
-        ...(topArtists ?? []),
-        ...recentlyPlayed.slice(0, 4).map((t) => t.artist.split(',')[0].trim()),
-      ]),
-    ].slice(0, 6);
+    // Use saved interests + favorite artists ONLY (never recentlyPlayed[0])
+    const lockedArtists = (topArtists ?? []).slice(0, 6);
 
     fetchHomeRecommendations({
-      interests: mergedInterests,
-      artists: mergedArtists,
-      excludeIds: recentRawIds,
+      interests: lockedInterests,
+      artists: lockedArtists,
       limit: 26,
       seedOffset: refreshTick,
       signal: controller.signal,
@@ -748,7 +751,7 @@ export function DiscoverView({
                     onPlayTrack(t, true);
                   }}
                 >
-                  <img src={t.artworkUrl} alt={t.title} />
+                  <img src={t.artworkUrl} alt={t.title} loading="lazy" />
                   <div className="recent-card-text">
                     <strong>{cleanSongTitle(t.title)}</strong>
                     <span>{cleanArtistLabel(t.artist)}</span>

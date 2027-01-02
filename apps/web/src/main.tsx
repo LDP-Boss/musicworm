@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
 import './styles/themes.css';
 import './styles/app.css';
 import App from './App';
@@ -19,7 +20,16 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload();
 });
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+const isNativeApp = (() => {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+})();
+
+// Never register Service Worker inside Capacitor native APK builds so bundled assets stay fresh.
+if ('serviceWorker' in navigator && import.meta.env.PROD && !isNativeApp) {
   window.addEventListener('load', () => {
     void navigator.serviceWorker
       .register('/sw.js')

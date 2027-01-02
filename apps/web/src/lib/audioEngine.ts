@@ -289,7 +289,7 @@ class OpplayerAudioEngine {
   }
 
   /**
-   * Quietly preloads the next track's streamUrl so skipping or advancing plays instantly.
+   * Quietly preloads ONLY metadata for the next track to save mobile data usage.
    */
   public preloadNextTrack(track: Track | null): void {
     const resolvedUrl = normalizeStreamUrl(track?.streamUrl);
@@ -297,7 +297,7 @@ class OpplayerAudioEngine {
     if (!this.preloadEl) {
       const el = document.createElement('audio');
       el.crossOrigin = 'anonymous';
-      el.preload = 'auto';
+      el.preload = 'metadata';
       this.preloadEl = el;
     }
     this.preloadedUrl = resolvedUrl;
@@ -380,6 +380,44 @@ class OpplayerAudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+    }
+  }
+
+  /** Smoothly ducks music volume down during Walkie-Talkie Hold-to-Talk. */
+  public duckVolume(targetRatio = 0.15, rampMs = 250) {
+    const target = Math.max(0.001, this.volume * targetRatio);
+    youtubeIFrame.setVolume(target);
+    if (this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(Math.max(0.001, this.masterGain.gain.value), now);
+      this.masterGain.gain.linearRampToValueAtTime(target, now + rampMs / 1000);
+    } else if (this.mediaEl) {
+      this.mediaEl.volume = target;
+    }
+  }
+
+  /** Smoothly restores music volume back up after releasing Walkie-Talkie. */
+  public restoreVolume(rampMs = 500) {
+    const target = Math.max(0.001, this.volume);
+    youtubeIFrame.setVolume(this.volume);
+    if (this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(Math.max(0.001, this.masterGain.gain.value), now);
+      this.masterGain.gain.linearRampToValueAtTime(target, now + rampMs / 1000);
+    } else if (this.mediaEl) {
+      this.mediaEl.volume = this.volume;
+    }
+  }
+
+  /** Gentle playbackRate nudge (e.g. 0.97 / 1.03) for smooth Room drift correction. */
+  public setPlaybackRate(rate: number) {
+    const clamped = Math.max(0.92, Math.min(1.08, rate));
+    if (this.activeBackend === 'html5' && this.mediaEl) {
+      if (Math.abs(this.mediaEl.playbackRate - clamped) > 0.005) {
+        this.mediaEl.playbackRate = clamped;
+      }
     }
   }
 

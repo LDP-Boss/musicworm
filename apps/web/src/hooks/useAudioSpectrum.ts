@@ -141,11 +141,11 @@ export function useAudioSpectrum(
         const usableBins = Math.max(8, Math.floor(binCount * 0.72));
         const half = (count - 1) / 2;
 
-        // Average low bass bins (0..6) for orb/glow beat punch
+        // Average low bass bins (0..6) for strong, visible orb/glow beat punch
         let bSum = 0;
         const bCount = Math.min(7, binCount);
         for (let b = 0; b < bCount; b++) bSum += bins[b] ?? 0;
-        bassEnergy = Math.min(1, bSum / (bCount * 255) * 1.15);
+        bassEnergy = Math.min(1, (bSum / (bCount * 255)) * 1.42);
 
         for (let i = 0; i < count; i++) {
           const norm = Math.abs((i - half) / Math.max(1, half));
@@ -156,11 +156,11 @@ export function useAudioSpectrum(
           const raw = (bins[mappedBin] ?? 0) / 255;
           const nextBin = Math.min(usableBins - 1, mappedBin + 1);
           const avg = raw * 0.72 + ((bins[nextBin] ?? 0) / 255) * 0.28;
-          const bassBoost = 1 + (1 - norm) * 0.34;
+          const bassBoost = 1 + (1 - norm) * 0.52;
           const target = Math.max(REST_SCALE, Math.min(1, avg * bassBoost));
 
           const prev = smooth[i] ?? REST_SCALE;
-          const lerp = target > prev ? 0.38 : 0.16;
+          const lerp = target > prev ? 0.52 : 0.18; // snappier beat attack, smooth decay
           const next = prev + (target - prev) * lerp;
           smooth[i] = next;
           maxDelta = Math.max(maxDelta, Math.abs(next - REST_SCALE));

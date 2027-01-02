@@ -46,6 +46,13 @@ self.addEventListener('fetch', (event) => {
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/proxy/') ||
+    url.pathname.startsWith('/search') ||
+    url.pathname.startsWith('/recommendations') ||
+    url.pathname.startsWith('/mix') ||
+    url.pathname.startsWith('/stream') ||
+    url.pathname.startsWith('/lyrics') ||
+    url.pathname.startsWith('/rooms') ||
+    url.pathname.startsWith('/analytics') ||
     url.pathname === '/robots.txt' ||
     url.pathname === '/sitemap.xml'
   ) {

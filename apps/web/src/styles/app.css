@@ -1111,6 +1111,51 @@ button {
   gap: 6px;
 }
 
+/* Point 4: Every player style stays cleanly transparent EXCEPT Immersive */
+.fp-single-screen.is-transparent,
+.fp-single-screen.is-transparent .fp-pure-glass-backdrop {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Point 9: Styled Custom Accent Color Picker */
+.custom-color-picker {
+  width: 36px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Point 12: Hold-to-Talk Walkie-Talkie Button */
+.walkie-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--bg-accent) 18%, var(--bg-surface));
+  color: var(--text-primary);
+  font-weight: 700;
+  font-size: 0.82rem;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.14s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.walkie-btn.talking {
+  background: #ef4444;
+  border-color: #f87171;
+  color: #ffffff;
+  transform: scale(0.97);
+  box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.28);
+}
+
 .mini-left,
 .mini-center,
 .mini-right {

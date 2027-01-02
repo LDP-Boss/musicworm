@@ -43,7 +43,7 @@ export interface LyricsResponse {
   trackId?: string;
   title: string;
   artist: string;
-  source: 'lrclib' | 'youtube-music' | 'lyrics-ovh' | 'genius' | 'demo' | 'none';
+  source: 'lrclib' | 'netease' | 'jiosaavn' | 'youtube-music' | 'lyrics-ovh' | 'genius' | 'demo' | 'none';
   synced: boolean;
   lines: LyricLine[];
   plainLyrics?: string;
@@ -134,12 +134,23 @@ export interface RoomChatMessage {
   timestamp: number;
 }
 
+export interface RoomVoiceChunk {
+  id: string;
+  roomCode: string;
+  senderId: string;
+  senderName: string;
+  mimeType: string;
+  data: string; // base64 audio chunk
+  timestamp: number;
+}
+
 export interface RoomPlaybackState {
   roomCode: string;
   track: Track | null;
   isPlaying: boolean;
   positionSec: number;
   updatedAt: number; // epoch ms for drift compensation
+  serverTimestamp?: number; // server epoch ms for NTP-style drift compensation
   updatedBy: string;
   queue: Track[];
 }
@@ -224,6 +235,8 @@ export interface AppearanceSettings {
   wallpaper: WallpaperSettings;
   beatSync: BeatSyncSettings;
   lyricScale: number; // 0.85..1.35
+  lyricOffsetSec?: number; // configurable lead offset (default -0.25s)
+  customAccent?: string; // user-selected hex accent color
   navAnimation?: NavAnimation;
 }
 

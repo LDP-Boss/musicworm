@@ -4,6 +4,7 @@ import type {
   RoomChatMessage,
   RoomParticipant,
   RoomPlaybackState,
+  RoomVoiceChunk,
   Track,
 } from '@have-n/shared';
 import { API_BASE } from './api';
@@ -493,12 +494,15 @@ export async function deletePlaylistFromCloud(
 export type RoomConnectionStatus = 'connected' | 'reconnecting' | 'disconnected';
 
 export interface RoomEventPayload {
-  kind: 'playback' | 'chat' | 'presence' | 'queue-request' | 'snapshot' | 'status';
+  kind: 'playback' | 'chat' | 'presence' | 'queue-request' | 'snapshot' | 'status' | 'voice';
   state?: RoomPlaybackState;
   message?: RoomChatMessage;
   messages?: RoomChatMessage[];
   participants?: RoomParticipant[];
   participant?: RoomParticipant;
+  voiceChunks?: RoomVoiceChunk[];
+  voiceChunk?: RoomVoiceChunk;
+  serverTimeOffsetMs?: number;
   track?: Track;
   status?: RoomConnectionStatus;
 }
@@ -509,7 +513,31 @@ export class ListenTogetherClient {
   private heartbeatTimer: number | null = null;
   private lastUpdatedAt = 0;
   private selfParticipant: RoomParticipant | null = null;
+  private serverTimeOffsetMs = 0;
+  private seenVoiceIds = new Set<string>();
   public roomCode: string | null = null;
+
+  public getServerTimeOffsetMs(): number {
+    return this.serverTimeOffsetMs;
+  }
+
+  /** NTP-style ping/pong measuring serverTimeOffset & round-trip latency (rtt / 2). */
+  public async syncServerClock(): Promise<number> {
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${API_BASE}/time`);
+      const t1 = Date.now();
+      if (!res.ok) return this.serverTimeOffsetMs;
+      const { serverTime } = (await res.json()) as { serverTime?: number };
+      if (typeof serverTime === 'number' && Number.isFinite(serverTime)) {
+        const rttHalf = (t1 - t0) / 2;
+        this.serverTimeOffsetMs = Math.round(serverTime + rttHalf - t1);
+      }
+    } catch {
+      // keep previous offset
+    }
+    return this.serverTimeOffsetMs;
+  }
 
   async createRoom(
     participant: RoomParticipant,
@@ -517,6 +545,7 @@ export class ListenTogetherClient {
     onEvent: (ev: RoomEventPayload) => void,
   ): Promise<string> {
     const fallbackCode = generateRoomCode();
+    await this.syncServerClock();
     try {
       const res = await fetch(`${API_BASE}/rooms`, {
         method: 'POST',
@@ -558,6 +587,7 @@ export class ListenTogetherClient {
     onEvent: (ev: RoomEventPayload) => void,
   ): Promise<string> {
     const normalized = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    await this.syncServerClock();
     try {
       const res = await fetch(`${API_BASE}/rooms/${encodeURIComponent(normalized)}/join`, {
         method: 'POST',
@@ -616,9 +646,11 @@ export class ListenTogetherClient {
           return;
         }
         const data = (await res.json()) as {
+          serverTime?: number;
           state: RoomPlaybackState;
           participants: RoomParticipant[];
           messages: RoomChatMessage[];
+          voiceChunks?: RoomVoiceChunk[];
         };
         onEvent({ kind: 'status', status: 'connected' });
         const remoteUpdated = data.state?.updatedAt ?? 0;
@@ -627,18 +659,35 @@ export class ListenTogetherClient {
         if (remoteUpdated > this.lastUpdatedAt) {
           this.lastUpdatedAt = remoteUpdated;
         }
+        if (Array.isArray(data.voiceChunks)) {
+          for (const vc of data.voiceChunks) {
+            if (
+              !this.seenVoiceIds.has(vc.id) &&
+              vc.senderId !== this.selfParticipant?.id &&
+              Date.now() - vc.timestamp < 8000
+            ) {
+              this.seenVoiceIds.add(vc.id);
+              onEvent({ kind: 'voice', voiceChunk: vc });
+            }
+          }
+          if (this.seenVoiceIds.size > 60) {
+            const arr = [...this.seenVoiceIds].slice(-30);
+            this.seenVoiceIds = new Set(arr);
+          }
+        }
         onEvent({
           kind: 'snapshot',
           state: shouldApplyPlayback ? data.state : undefined,
           participants: data.participants,
           messages: data.messages,
+          serverTimeOffsetMs: this.serverTimeOffsetMs,
         });
       } catch {
         onEvent({ kind: 'status', status: 'reconnecting' });
       }
     };
 
-    this.pollTimer = window.setInterval(() => void poll(), 2000);
+    this.pollTimer = window.setInterval(() => void poll(), 1200);
     this.heartbeatTimer = window.setInterval(() => {
       if (!this.roomCode || !this.selfParticipant) return;
       void fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}/heartbeat`, {
@@ -679,6 +728,21 @@ export class ListenTogetherClient {
     }).catch(() => undefined);
   }
 
+  sendVoiceChunk(chunk: Omit<RoomVoiceChunk, 'roomCode' | 'timestamp'>) {
+    if (!this.roomCode) return;
+    const payload: RoomVoiceChunk = {
+      ...chunk,
+      roomCode: this.roomCode,
+      timestamp: Date.now(),
+    };
+    this.channel?.postMessage({ kind: 'voice', voiceChunk: payload });
+    void fetch(`${API_BASE}/rooms/${encodeURIComponent(this.roomCode)}/voice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => undefined);
+  }
+
   send(payload: RoomEventPayload) {
     if (payload.kind === 'playback' && payload.state) {
       this.sendPlayback(payload.state);
@@ -705,9 +769,15 @@ export class ListenTogetherClient {
   }
 }
 
-export function compensateDrift(positionSec: number, updatedAt: number, isPlaying: boolean): number {
+export function compensateDrift(
+  positionSec: number,
+  updatedAt: number,
+  isPlaying: boolean,
+  serverTimeOffsetMs = 0,
+): number {
   if (!isPlaying) return positionSec;
-  const elapsedSec = Math.max(0, (Date.now() - updatedAt) / 1000);
+  const nowServerTime = Date.now() + serverTimeOffsetMs;
+  const elapsedSec = Math.max(0, (nowServerTime - updatedAt) / 1000);
   return positionSec + elapsedSec;
 }
 

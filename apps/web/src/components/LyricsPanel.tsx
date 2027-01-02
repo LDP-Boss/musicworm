@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { LyricsResponse } from '@have-n/shared';
+import { audioEngine } from '../lib/audioEngine';
 
 interface Props {
   lyrics: LyricsResponse | null;
   currentTime: number;
   lyricScale: number;
+  lyricOffsetSec?: number;
   onSeek: (sec: number) => void;
 }
 
@@ -14,29 +16,81 @@ function formatSourceTag(lyrics: LyricsResponse | null): string {
   const label =
     lyrics.source === 'lrclib'
       ? 'LRCLIB'
-      : lyrics.source === 'youtube-music'
-        ? 'YouTube Music'
-        : lyrics.source === 'lyrics-ovh'
-          ? 'lyrics.ovh'
-          : lyrics.source.toUpperCase();
+      : lyrics.source === 'netease'
+        ? 'NetEase'
+        : lyrics.source === 'jiosaavn'
+          ? 'JioSaavn'
+          : lyrics.source === 'youtube-music'
+            ? 'YouTube Music'
+            : lyrics.source === 'lyrics-ovh'
+              ? 'lyrics.ovh'
+              : lyrics.source.toUpperCase();
   return `${lyrics.synced ? 'Synced' : 'Lyrics'} • ${label}`;
 }
 
-export function LyricsPanel({ lyrics, currentTime, lyricScale, onSeek }: Props) {
+export function LyricsPanel({
+  lyrics,
+  currentTime,
+  lyricScale,
+  lyricOffsetSec = -0.25,
+  onSeek,
+}: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
+  const [liveTime, setLiveTime] = useState(currentTime);
 
   const isSynced = Boolean(lyrics?.synced && lyrics.lines.some((l) => l.time >= 0));
 
+  // Tight requestAnimationFrame clock reading audio.currentTime directly for crisp vocal-beat sync
+  useEffect(() => {
+    setLiveTime(currentTime);
+    if (!isSynced) return;
+    let rafId: number | null = null;
+    let disposed = false;
+
+    const tick = () => {
+      if (disposed || document.hidden) {
+        rafId = null;
+        return;
+      }
+      const exact = audioEngine.getCurrentTime();
+      setLiveTime((prev) => (Math.abs(exact - prev) >= 0.04 ? exact : prev));
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const start = () => {
+      if (disposed || document.hidden || rafId !== null) return;
+      rafId = requestAnimationFrame(tick);
+    };
+    const onVis = () => {
+      if (document.hidden && rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      } else if (!document.hidden) {
+        start();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVis);
+    start();
+    return () => {
+      disposed = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isSynced, lyrics?.trackId]);
+
   const activeIndex = useMemo(() => {
     if (!isSynced || !lyrics?.lines?.length) return -1;
+    // Negative offset highlights slightly ahead of late vocals (e.g. -0.25s => currentTime + 0.25s)
+    const adjusted = liveTime - lyricOffsetSec;
     let idx = 0;
     for (let i = 0; i < lyrics.lines.length; i++) {
-      if (lyrics.lines[i].time <= currentTime + 0.25) idx = i;
+      if (lyrics.lines[i].time <= adjusted) idx = i;
       else break;
     }
     return idx;
-  }, [isSynced, lyrics, currentTime]);
+  }, [isSynced, lyrics, liveTime, lyricOffsetSec]);
 
   useEffect(() => {
     if (!isSynced) return;

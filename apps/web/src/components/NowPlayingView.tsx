@@ -59,6 +59,7 @@ interface Props {
   autoMixActive?: boolean;
   lyrics: LyricsResponse | null;
   lyricScale: number;
+  lyricOffsetSec?: number;
   beatSyncEnabled: boolean;
   audioStats: AudioFrameStats;
   palette?: ArtworkPalette | null;
@@ -111,6 +112,7 @@ export function NowPlayingView(props: Props) {
     autoMixActive = false,
     lyrics,
     lyricScale,
+    lyricOffsetSec = -0.25,
     beatSyncEnabled,
     audioStats,
     palette,
@@ -124,10 +126,14 @@ export function NowPlayingView(props: Props) {
   const [showInfo, setShowInfo] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
 
-  // Drag / Swipe state for Stack Player & Carousel
+  // Drag / Swipe state for Classic+Stack Carousel AND Slide-Down to Close Player
   const [dragX, setDragX] = useState(0);
   const [isDraggingCard, setIsDraggingCard] = useState(false);
   const [exitDir, setExitDir] = useState<'left' | 'right' | null>(null);
+  const [dismissY, setDismissY] = useState(0);
+  const [isDismissDragging, setIsDismissDragging] = useState(false);
+  const dismissStartYRef = useRef<number | null>(null);
+  const dismissStartXRef = useRef<number | null>(null);
   const pointerStartXRef = useRef<number | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const draggingProgressRef = useRef(false);
@@ -136,8 +142,6 @@ export function NowPlayingView(props: Props) {
   const pct = Math.max(0, Math.min(100, (currentTime / duration) * 100));
   const remaining = Math.max(0, duration - currentTime);
 
-  const prevTrack = queue.length > 1 ? queue[(queueIndex - 1 + queue.length) % queue.length] : null;
-  const nextTrack = queue.length > 1 ? queue[(queueIndex + 1) % queue.length] : null;
   const upcomingStack =
     queue.length > 1
       ? [1, 2, 3]
@@ -269,9 +273,54 @@ export function NowPlayingView(props: Props) {
     setStagePanel((prev) => (prev === target ? 'art' : target));
   };
 
+  const handleDismissTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest('.lyrics-scroll') ||
+      target?.closest('.fp-queue-scroll') ||
+      target?.closest('input[type="range"]')
+    ) {
+      return;
+    }
+    dismissStartYRef.current = e.touches[0].clientY;
+    dismissStartXRef.current = e.touches[0].clientX;
+    setIsDismissDragging(false);
+  };
+
+  const handleDismissTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    if (dismissStartYRef.current === null || dismissStartXRef.current === null) return;
+    const dy = e.touches[0].clientY - dismissStartYRef.current;
+    const dx = Math.abs(e.touches[0].clientX - dismissStartXRef.current);
+    // Only engage vertical slide-down dismiss when gesture is clearly downward
+    if (dy > 14 && dy > dx * 1.25) {
+      setIsDismissDragging(true);
+      setDismissY(Math.max(0, Math.min(340, dy)));
+    }
+  };
+
+  const handleDismissTouchEnd = () => {
+    if (dismissStartYRef.current === null) return;
+    const pulled = dismissY;
+    dismissStartYRef.current = null;
+    dismissStartXRef.current = null;
+    if (pulled >= 110) {
+      hapticLight();
+      setIsDismissDragging(false);
+      setDismissY(0);
+      props.onMinimize();
+    } else {
+      setIsDismissDragging(false);
+      setDismissY(0);
+    }
+  };
+
   const renderArtworkStage = () => {
-    // 1. STACK PLAYER & IMMERSIVE (3D Depth + Swipe Left/Right to Change Song)
-    if (styleMode === 'stack' || styleMode === 'immersive-full-bleed') {
+    // 1. CLASSIC (merged with 3D Stack depth + swipe gestures) & IMMERSIVE
+    if (
+      styleMode === 'classic-glow' ||
+      styleMode === 'stack' ||
+      styleMode === 'immersive-full-bleed'
+    ) {
       const topTransform =
         exitDir === 'left'
           ? 'translate3d(-128%, -12px, 0) rotate(-14deg) scale(0.92)'
@@ -292,7 +341,7 @@ export function NowPlayingView(props: Props) {
                 filter: liteMode ? 'none' : `blur(${offset * 1.4}px)`,
               }}
             >
-              <img src={st.artworkUrl} alt="" draggable={false} />
+              <img src={st.artworkUrl} alt="" loading="lazy" draggable={false} />
             </div>
           ))}
 
@@ -310,13 +359,7 @@ export function NowPlayingView(props: Props) {
           >
             <img src={track.artworkUrl} alt={displayTitle} draggable={false} />
             <div className="fp-stack3d-gloss" />
-            {Math.abs(dragX) > 22 && (
-              <span className={`fp-swipe-badge ${dragX < 0 ? 'next' : 'prev'}`}>
-                {dragX < 0 ? 'Next →' : '← Previous'}
-              </span>
-            )}
           </div>
-          <span className="fp-stack-hint">Swipe left for next · right for previous</span>
         </div>
       );
     }
@@ -344,7 +387,7 @@ export function NowPlayingView(props: Props) {
               }}
             >
               <div className="fp-vinyl-grooves" />
-              <img src={st.artworkUrl} alt="" className="fp-vinyl-label" draggable={false} />
+              <img src={st.artworkUrl} alt="" className="fp-vinyl-label" loading="lazy" draggable={false} />
               <div className="fp-vinyl-spindle" />
             </div>
           ))}
@@ -379,13 +422,7 @@ export function NowPlayingView(props: Props) {
               <img src={track.artworkUrl} alt={displayTitle} className="fp-vinyl-label" draggable={false} />
               <div className="fp-vinyl-spindle" />
             </div>
-            {Math.abs(dragX) > 22 && (
-              <span className={`fp-swipe-badge ${dragX < 0 ? 'next' : 'prev'}`}>
-                {dragX < 0 ? 'Next →' : '← Previous'}
-              </span>
-            )}
           </div>
-          <span className="fp-stack-hint">Swipe disc left/right to change song</span>
         </div>
       );
     }
@@ -405,65 +442,15 @@ export function NowPlayingView(props: Props) {
     }
 
     // 4. LYRIC FOCUS (Lyrics take center stage right away)
-    if (styleMode === 'lyric-focus') {
-      return (
-        <div className="fp-overlay-panel">
-          <LyricsPanel
-            lyrics={lyrics}
-            currentTime={currentTime}
-            lyricScale={lyricScale * 1.12}
-            onSeek={props.onSeek}
-          />
-        </div>
-      );
-    }
-
-    // 5. CLASSIC GLASS (Reference artwork carousel with peek edges & swipe)
     return (
-      <div className="fp-carousel" key={track.id}>
-        {prevTrack && (
-          <button
-            type="button"
-            className="fp-peek-card left"
-            onClick={() => {
-              hapticMedium();
-              props.onPrev();
-            }}
-            aria-label={`Previous: ${cleanSongTitle(prevTrack.title)}`}
-          >
-            <img src={prevTrack.artworkUrl} alt="" />
-          </button>
-        )}
-
-        <div
-          className="fp-main-art-wrap"
-          style={{
-            transform: exitDir
-              ? `translate3d(${exitDir === 'left' ? '-115%' : '115%'}, 0, 0) scale(0.92)`
-              : `translate3d(${dragX}px, 0, 0) scale(${artScale.toFixed(4)})`,
-            transition: isDraggingCard ? 'none' : 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)',
-          }}
-          onPointerDown={handleCardPointerDown}
-          onPointerMove={handleCardPointerMove}
-          onPointerUp={handleCardPointerUp}
-          onPointerCancel={handleCardPointerUp}
-        >
-          <img src={track.artworkUrl} alt={displayTitle} className="fp-main-art" draggable={false} />
-        </div>
-
-        {nextTrack && (
-          <button
-            type="button"
-            className="fp-peek-card right"
-            onClick={() => {
-              hapticMedium();
-              props.onNext();
-            }}
-            aria-label={`Next: ${cleanSongTitle(nextTrack.title)}`}
-          >
-            <img src={nextTrack.artworkUrl} alt="" />
-          </button>
-        )}
+      <div className="fp-overlay-panel">
+        <LyricsPanel
+          lyrics={lyrics}
+          currentTime={currentTime}
+          lyricScale={lyricScale * 1.12}
+          lyricOffsetSec={lyricOffsetSec}
+          onSeek={props.onSeek}
+        />
       </div>
     );
   };
@@ -475,7 +462,14 @@ export function NowPlayingView(props: Props) {
         ['--fp-c1' as string]: glowPrimary,
         ['--fp-c2' as string]: glowSecondary,
         ['--lyrics-accent' as string]: glowPrimary,
+        transform: dismissY > 0 ? `translate3d(0, ${dismissY}px, 0)` : undefined,
+        opacity: dismissY > 0 ? Math.max(0.45, 1 - dismissY / 420) : undefined,
+        transition: isDismissDragging ? 'none' : 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease',
       }}
+      onTouchStart={handleDismissTouchStart}
+      onTouchMove={handleDismissTouchMove}
+      onTouchEnd={handleDismissTouchEnd}
+      onTouchCancel={handleDismissTouchEnd}
       aria-label="Fullscreen Player"
     >
       {/* Heavy accent-tinted dynamic album backdrop ONLY in Immersive mode.
@@ -509,20 +503,8 @@ export function NowPlayingView(props: Props) {
       )}
 
       <div className="fp-inner">
-        {/* TOP: Subtle Grabber Handle + "Playing from ..." */}
+        {/* TOP: Playing-from label only (no close bar or helper text — slide down anywhere to dismiss) */}
         <header className="fp-top-header">
-          <button
-            type="button"
-            className="fp-grabber-btn"
-            onClick={() => {
-              hapticLight();
-              props.onMinimize();
-            }}
-            aria-label="Minimize player"
-            title="Minimize player"
-          >
-            <span className="fp-grabber-pill" />
-          </button>
           <span className="fp-playing-from">
             {props.playingFromLabel || (roomCode ? `Room · ${roomCode} (${participantCount})` : 'Playing from Queue')}
           </span>
@@ -538,6 +520,7 @@ export function NowPlayingView(props: Props) {
                 lyrics={lyrics}
                 currentTime={currentTime}
                 lyricScale={lyricScale}
+                lyricOffsetSec={lyricOffsetSec}
                 onSeek={props.onSeek}
               />
             </div>

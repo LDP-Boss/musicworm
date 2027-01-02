@@ -7,6 +7,7 @@ import {
   Disc,
   Download,
   Link2,
+  Mic,
   Moon,
   Palette,
   Pause,
@@ -108,6 +109,10 @@ interface Props {
   onSendChat: (text: string) => void;
   onRequestQueueTrack: (t: Track) => void;
   onPlayTrack: (t: Track, startRadio?: boolean) => void;
+  isTalking?: boolean;
+  roommateTalkingName?: string | null;
+  onStartTalk?: () => void;
+  onStopTalk?: () => void;
 
   onToggleDownloadPause: (id: string) => void;
   onRemoveDownload: (id: string) => void;
@@ -131,12 +136,11 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
 ];
 
 const PLAYER_STYLES: Array<{ id: PlayerStyle; name: string; desc: string }> = [
-  { id: 'classic-glow', name: 'Classic', desc: 'Transparent frosted glass + art carousel + pill bar' },
-  { id: 'stack', name: 'Stack', desc: '3D swipe card deck on transparent frosted glass + neon bar' },
-  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: '3D swipe vinyl stack on frosted glass (pauses in place)' },
-  { id: 'immersive-full-bleed', name: 'Immersive', desc: 'Accent-tinted dynamic album backdrop + 3D swipe' },
-  { id: 'minimal-card', name: 'Minimal Card', desc: 'Compact centered card + sharp type + neon bar' },
-  { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Large LRCLIB synced lyrics center stage' },
+  { id: 'classic-glow', name: 'Classic', desc: 'Transparent glass + 3D swipe art stack + pill bar' },
+  { id: 'spinning-vinyl', name: 'Spinning Vinyl', desc: 'Transparent glass + 3D swipe vinyl stack' },
+  { id: 'immersive-full-bleed', name: 'Immersive', desc: 'Dynamic blurred album backdrop + 3D swipe' },
+  { id: 'minimal-card', name: 'Minimal Card', desc: 'Transparent glass + compact centered card' },
+  { id: 'lyric-focus', name: 'Lyric Focus', desc: 'Transparent glass + synced lyrics center stage' },
 ];
 
 export function SettingsDrawer(props: Props) {
@@ -416,6 +420,37 @@ export function SettingsDrawer(props: Props) {
                   ))}
                 </div>
                 <label className="field-row">
+                  <span>Custom Accent Color</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="color"
+                      aria-label="Pick custom accent color"
+                      className="custom-color-picker"
+                      value={draftAppearance.customAccent || '#22d3ee'}
+                      onChange={(e) => {
+                        const hex = e.target.value;
+                        document.documentElement.style.setProperty('--bg-accent', hex);
+                        document.documentElement.style.setProperty('--lyrics-accent', hex);
+                        updateAppearanceLive((p) => ({ ...p, customAccent: hex, albumArtSync: false }));
+                      }}
+                    />
+                    {draftAppearance.customAccent && (
+                      <button
+                        type="button"
+                        className="chip"
+                        style={{ padding: '3px 8px', fontSize: '0.68rem' }}
+                        onClick={() => {
+                          document.documentElement.style.removeProperty('--bg-accent');
+                          document.documentElement.style.removeProperty('--lyrics-accent');
+                          updateAppearanceLive((p) => ({ ...p, customAccent: undefined }));
+                        }}
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </label>
+                <label className="field-row">
                   <span>Album Art Sync (tint accent from cover art)</span>
                   <input
                     type="checkbox"
@@ -425,6 +460,23 @@ export function SettingsDrawer(props: Props) {
                     }
                   />
                 </label>
+                <div className="field-row">
+                  <span>
+                    Lyrics Timing Offset ({(draftAppearance.lyricOffsetSec ?? -0.25) >= 0 ? '+' : ''}
+                    {(draftAppearance.lyricOffsetSec ?? -0.25).toFixed(2)}s)
+                  </span>
+                  <input
+                    type="range"
+                    min={-1.5}
+                    max={1.5}
+                    step={0.05}
+                    value={draftAppearance.lyricOffsetSec ?? -0.25}
+                    onChange={(e) =>
+                      updateAppearanceLive((p) => ({ ...p, lyricOffsetSec: Number(e.target.value) }))
+                    }
+                    style={{ width: 140 }}
+                  />
+                </div>
                 <div className="field-row">
                   <span>Lyrics Scale ({Math.round(draftAppearance.lyricScale * 100)}%)</span>
                   <input
@@ -872,6 +924,32 @@ export function SettingsDrawer(props: Props) {
                         )}
                       </div>
                     ))}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {props.onStartTalk && props.onStopTalk && (
+                      <button
+                        type="button"
+                        className={`walkie-btn ${props.isTalking ? 'talking' : ''}`}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          hapticLight();
+                          props.onStartTalk?.();
+                        }}
+                        onPointerUp={() => props.onStopTalk?.()}
+                        onPointerCancel={() => props.onStopTalk?.()}
+                        onPointerLeave={() => {
+                          if (props.isTalking) props.onStopTalk?.();
+                        }}
+                        aria-label="Hold to talk walkie-talkie"
+                      >
+                        <Mic size={16} />
+                        <span>{props.isTalking ? 'Talking... Release to stop' : 'Hold to Talk'}</span>
+                      </button>
+                    )}
+                    {props.roommateTalkingName && (
+                      <span className="badge ok">🎙 {props.roommateTalkingName} speaking</span>
+                    )}
                   </div>
 
                   <form

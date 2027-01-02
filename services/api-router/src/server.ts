@@ -43,13 +43,20 @@ const app = new Hono();
 const PUBLIC_BASE = (process.env.PUBLIC_API_URL || "https://musicworm.onrender.com").replace(/\/$/, "");
 const cache = new TtlCache(Number(process.env.CACHE_TTL_MS || 300_000));
 
-const allowedOrigins = (
-  process.env.CORS_ORIGINS ||
-  'http://localhost:5173,http://127.0.0.1:5173,tauri://localhost,capacitor://localhost'
-)
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://opplayer.vercel.app',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'capacitor://localhost',
+  'tauri://localhost',
+];
+const envOrigins = (process.env.CORS_ORIGINS || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+const allowedOrigins = [...new Set([...DEFAULT_ALLOWED_ORIGINS, ...envOrigins])];
 
 app.use(
   '*',
@@ -68,6 +75,11 @@ app.use(
     maxAge: 86400,
   }),
 );
+
+// NTP-style server time endpoint for low-latency room drift compensation
+app.get('/time', (c) => {
+  return c.json({ serverTime: Date.now() });
+});
 
 // Health & provider configuration diagnostics
 app.get('/health', (c) => {
@@ -642,6 +654,9 @@ app.get('/proxy/audio', async (c) => {
     const rawName = (c.req.query('filename') || 'opplayer-track.mp3').replace(/["\r\n\\/:*?<>|]/g, '_');
     const mp3Name = rawName.toLowerCase().endsWith('.mp3') ? rawName : `${rawName.replace(/\.[^.]+$/, '')}.mp3`;
     headers.set('Content-Disposition', `attachment; filename="${mp3Name}"`);
+  } else {
+    // Allow browser/WebView range caching so re-seeking doesn't re-download bytes
+    headers.set('Cache-Control', 'public, max-age=86400');
   }
   const contentRange = upstream.headers.get('content-range');
   if (contentRange) headers.set('Content-Range', contentRange);
@@ -940,6 +955,15 @@ interface RoomState {
     track?: Track;
     timestamp: number;
   }>;
+  voiceChunks: Array<{
+    id: string;
+    roomCode: string;
+    senderId: string;
+    senderName: string;
+    mimeType: string;
+    data: string;
+    timestamp: number;
+  }>;
 }
 const rooms = new Map<string, RoomState>();
 
@@ -948,18 +972,22 @@ function pruneRoom(room: RoomState) {
   for (const [id, m] of room.participants.entries()) {
     if (m.lastSeen < cutoff) room.participants.delete(id);
   }
+  const voiceCutoff = Date.now() - 10_000;
+  room.voiceChunks = room.voiceChunks.filter((v) => v.timestamp >= voiceCutoff).slice(-12);
 }
 
 function serializeRoom(room: RoomState) {
   pruneRoom(room);
   return {
     code: room.code,
+    serverTime: Date.now(),
     state: {
       roomCode: room.code,
       track: room.track,
       isPlaying: room.isPlaying,
       positionSec: room.positionSec,
       updatedAt: room.updatedAt,
+      serverTimestamp: room.updatedAt,
       updatedBy: room.updatedBy,
       queue: [],
     },
@@ -972,6 +1000,7 @@ function serializeRoom(room: RoomState) {
       online: true,
     })),
     messages: room.messages.slice(-80),
+    voiceChunks: room.voiceChunks,
   };
 }
 
@@ -999,6 +1028,7 @@ function getOrCreateRoom(code: string): RoomState {
           timestamp: Date.now(),
         },
       ],
+      voiceChunks: [],
     };
     rooms.set(normalized, room);
   }
@@ -1109,6 +1139,35 @@ app.post('/rooms/:code/heartbeat', async (c) => {
     });
   }
   return c.json({ ok: true, count: room.participants.size });
+});
+
+// Walkie-Talkie low-latency voice chunk relay
+app.post('/rooms/:code/voice', async (c) => {
+  const code = c.req.param('code').toUpperCase();
+  const body = (await c.req.json().catch(() => ({}))) as {
+    id?: string;
+    senderId?: string;
+    senderName?: string;
+    mimeType?: string;
+    data?: string;
+  };
+  const room = rooms.get(code);
+  if (!room) return c.json({ error: 'Room not found' }, 404);
+  if (!body.data || body.data.length > 350_000) {
+    return c.json({ error: 'Invalid or oversized voice chunk' }, 400);
+  }
+  const chunk = {
+    id: body.id || `vc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    roomCode: code,
+    senderId: body.senderId || 'anon',
+    senderName: body.senderName || 'Guest',
+    mimeType: body.mimeType || 'audio/webm',
+    data: body.data,
+    timestamp: Date.now(),
+  };
+  room.voiceChunks.push(chunk);
+  pruneRoom(room);
+  return c.json({ ok: true, id: chunk.id, serverTime: Date.now() });
 });
 
 // Custom JSON 404

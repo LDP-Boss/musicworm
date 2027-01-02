@@ -152,6 +152,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
     blurIntensity: 0.45,
   },
   lyricScale: 1,
+  lyricOffsetSec: -0.25,
   navAnimation: 'spring',
 };
 
@@ -377,6 +378,12 @@ export default function App() {
   const [roomStatus, setRoomStatus] = useState<RoomConnectionStatus>('disconnected');
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
+  const [isTalking, setIsTalking] = useState(false);
+  const [roommateTalkingName, setRoommateTalkingName] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const talkChunksRef = useRef<Blob[]>([]);
+  const talkStreamRef = useRef<MediaStream | null>(null);
+  const talkingTimerRef = useRef<number | null>(null);
 
   const currentTrack: Track | null = queueIndex >= 0 ? queue[queueIndex] ?? null : null;
   const isFullscreenPlayer = activeView === 'now-playing';
@@ -633,7 +640,12 @@ export default function App() {
       document.documentElement.setAttribute('data-theme', normalizeThemeId(appCfg.themeId));
       document.documentElement.setAttribute('data-mode', appCfg.colorMode);
       document.documentElement.setAttribute('data-nav-anim', appCfg.navAnimation || 'spring');
-      applyAlbumArtSync(appCfg.albumArtSync, track);
+      if (appCfg.customAccent) {
+        document.documentElement.style.setProperty('--bg-accent', appCfg.customAccent);
+        document.documentElement.style.setProperty('--lyrics-accent', appCfg.customAccent);
+      } else {
+        applyAlbumArtSync(appCfg.albumArtSync, track);
+      }
     },
     [],
   );
@@ -1386,47 +1398,166 @@ export default function App() {
     void handleDownloadTrack(track, quality);
   };
 
-  const handleRoomEvent = useCallback((ev: import('./lib/supabase').RoomEventPayload) => {
-    if (ev.kind === 'status' && ev.status) {
-      setRoomStatus(ev.status);
-      return;
-    }
-    if (ev.kind === 'snapshot') {
-      if (ev.participants) setParticipants(ev.participants);
-      if (ev.messages) setChatMessages(ev.messages);
-      if (ev.state?.track) {
-        const s = ev.state;
-        const targetPos = compensateDrift(s.positionSec, s.updatedAt, s.isPlaying);
-        setQueue((prev) => [s.track!, ...prev.filter((t) => t.id !== s.track!.id)]);
-        setQueueIndex(0);
-        audioEngine.loadTrack(s.track!, s.isPlaying);
-        audioEngine.seek(targetPos);
-        setIsPlaying(s.isPlaying);
-        setCurrentTime(targetPos);
-      }
-      return;
-    }
-    if (ev.kind === 'playback' && ev.state) {
-      const s = ev.state;
-      const targetPos = compensateDrift(s.positionSec, s.updatedAt, s.isPlaying);
+  const applyRoomDriftSync = useCallback(
+    (s: import('@have-n/shared').RoomPlaybackState, offsetMs?: number) => {
+      const targetPos = compensateDrift(
+        s.positionSec,
+        s.serverTimestamp ?? s.updatedAt,
+        s.isPlaying,
+        offsetMs ?? roomClientRef.current.getServerTimeOffsetMs(),
+      );
+      const localPos = audioEngine.getCurrentTime();
+      const driftSec = targetPos - localPos;
+
       if (s.track) {
-        setQueue((prev) => [s.track!, ...prev.filter((t) => t.id !== s.track!.id)]);
-        setQueueIndex(0);
-        audioEngine.loadTrack(s.track, s.isPlaying);
-        audioEngine.seek(targetPos);
+        if (!currentTrack || currentTrack.id !== s.track.id) {
+          setQueue((prev) => [s.track!, ...prev.filter((t) => t.id !== s.track!.id)]);
+          setQueueIndex(0);
+          audioEngine.loadTrack(s.track, s.isPlaying, targetPos);
+          setIsPlaying(s.isPlaying);
+          setCurrentTime(targetPos);
+          audioEngine.setPlaybackRate(1);
+          return;
+        }
+        // NTP low-latency drift correction:
+        // - Small drift (80ms..400ms): gentle playbackRate nudge (1.03 / 0.97)
+        // - Large drift (> 400ms): hard seek immediately
+        const absDrift = Math.abs(driftSec);
+        if (absDrift > 0.4) {
+          audioEngine.seek(targetPos);
+          audioEngine.setPlaybackRate(1);
+          setCurrentTime(targetPos);
+        } else if (absDrift >= 0.08 && s.isPlaying) {
+          audioEngine.setPlaybackRate(driftSec > 0 ? 1.03 : 0.97);
+        } else {
+          audioEngine.setPlaybackRate(1);
+        }
+        if (s.isPlaying && !audioEngine.getIsPlaying()) audioEngine.play();
+        if (!s.isPlaying && audioEngine.getIsPlaying()) audioEngine.pause();
         setIsPlaying(s.isPlaying);
-        setCurrentTime(targetPos);
       }
-    } else if (ev.kind === 'chat' && ev.message) {
-      setChatMessages((prev) =>
-        prev.some((m) => m.id === ev.message!.id) ? prev : [...prev, ev.message!],
-      );
-    } else if (ev.kind === 'presence' && ev.participant) {
-      setParticipants((prev) =>
-        prev.some((p) => p.id === ev.participant!.id) ? prev : [...prev, ev.participant!],
-      );
+    },
+    [currentTrack],
+  );
+
+  const playIncomingVoiceChunk = useCallback((chunk: import('@have-n/shared').RoomVoiceChunk) => {
+    try {
+      setRoommateTalkingName(chunk.senderName);
+      audioEngine.duckVolume(0.15, 220);
+      const voiceAudio = new Audio(`data:${chunk.mimeType};base64,${chunk.data}`);
+      voiceAudio.volume = 1;
+      const restore = () => {
+        if (talkingTimerRef.current !== null) clearTimeout(talkingTimerRef.current);
+        talkingTimerRef.current = window.setTimeout(() => {
+          setRoommateTalkingName(null);
+          audioEngine.restoreVolume(500);
+        }, 120);
+      };
+      voiceAudio.onended = restore;
+      voiceAudio.onerror = restore;
+      void voiceAudio.play().catch(restore);
+    } catch {
+      audioEngine.restoreVolume(500);
     }
   }, []);
+
+  const handleStartWalkieTalkie = useCallback(async () => {
+    if (!roomCode || isTalking) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showVolumeToast('Microphone not supported on this device');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      talkStreamRef.current = stream;
+      talkChunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : 'audio/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      mediaRecorderRef.current = recorder;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) talkChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(talkChunksRef.current, { type: mimeType });
+        talkChunksRef.current = [];
+        stream.getTracks().forEach((t) => t.stop());
+        talkStreamRef.current = null;
+        if (blob.size > 200) {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const result = typeof reader.result === 'string' ? reader.result : '';
+            const base64 = result.includes(',') ? result.split(',')[1] : '';
+            if (base64) {
+              roomClientRef.current.sendVoiceChunk({
+                id: `vc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                senderId: session.userId,
+                senderName: session.displayName,
+                mimeType,
+                data: base64,
+              });
+            }
+          };
+          reader.readAsDataURL(blob);
+        }
+      };
+      audioEngine.duckVolume(0.15, 250);
+      setIsTalking(true);
+      recorder.start();
+    } catch {
+      audioEngine.restoreVolume(300);
+      showVolumeToast('Microphone permission required for Walkie-Talkie');
+    }
+  }, [roomCode, isTalking, session.userId, session.displayName, showVolumeToast]);
+
+  const handleStopWalkieTalkie = useCallback(() => {
+    setIsTalking(false);
+    audioEngine.restoreVolume(500);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    } else if (talkStreamRef.current) {
+      talkStreamRef.current.getTracks().forEach((t) => t.stop());
+      talkStreamRef.current = null;
+    }
+  }, []);
+
+  const handleRoomEvent = useCallback(
+    (ev: import('./lib/supabase').RoomEventPayload) => {
+      if (ev.kind === 'status' && ev.status) {
+        setRoomStatus(ev.status);
+        return;
+      }
+      if (ev.kind === 'voice' && ev.voiceChunk) {
+        playIncomingVoiceChunk(ev.voiceChunk);
+        return;
+      }
+      if (ev.kind === 'snapshot') {
+        if (ev.participants) setParticipants(ev.participants);
+        if (ev.messages) setChatMessages(ev.messages);
+        if (ev.state?.track) {
+          applyRoomDriftSync(ev.state, ev.serverTimeOffsetMs);
+        }
+        return;
+      }
+      if (ev.kind === 'playback' && ev.state) {
+        applyRoomDriftSync(ev.state, ev.serverTimeOffsetMs);
+      } else if (ev.kind === 'chat' && ev.message) {
+        setChatMessages((prev) =>
+          prev.some((m) => m.id === ev.message!.id) ? prev : [...prev, ev.message!],
+        );
+      } else if (ev.kind === 'presence' && ev.participant) {
+        setParticipants((prev) =>
+          prev.some((p) => p.id === ev.participant!.id) ? prev : [...prev, ev.participant!],
+        );
+      }
+    },
+    [applyRoomDriftSync, playIncomingVoiceChunk],
+  );
 
   const connectToRoom = async (code: string, isHost: boolean) => {
     const me: RoomParticipant = {
@@ -1793,6 +1924,7 @@ export default function App() {
                 autoMixActive={autoMixActive}
                 lyrics={lyrics}
                 lyricScale={appearance.lyricScale}
+                lyricOffsetSec={appearance.lyricOffsetSec ?? -0.25}
                 beatSyncEnabled={appearance.beatSync.enabled && !ecoMode}
                 liteMode={ecoMode}
                 audioStats={audioStats}
@@ -2224,6 +2356,10 @@ export default function App() {
           roomClientRef.current.send({ kind: 'chat', message: msg });
         }}
         onPlayTrack={playTrackNow}
+        isTalking={isTalking}
+        roommateTalkingName={roommateTalkingName}
+        onStartTalk={() => void handleStartWalkieTalkie()}
+        onStopTalk={handleStopWalkieTalkie}
         onToggleDownloadPause={(id) =>
           setDownloads((prev) =>
             prev.map((d) =>
@@ -2368,6 +2504,11 @@ export default function App() {
         <WelcomeModal
           onComplete={(displayName, interests) => {
             const saved = saveUserProfile(displayName, interests);
+            try {
+              localStorage.setItem('opplayer_interests_v1', JSON.stringify(interests));
+            } catch {
+              // ignore storage errors
+            }
             setUserProfile(saved);
             setListeningStats(loadListeningStats(saved));
             showVolumeToast(`Welcome, ${saved.display_name}!`);

@@ -11,7 +11,7 @@ const DEFAULT_PUBLIC_API = 'https://musicworm.onrender.com';
 
 export const API_BASE = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ||
-  (import.meta.env.DEV ? '/api' : DEFAULT_PUBLIC_API)
+  DEFAULT_PUBLIC_API
 ).replace(/\/$/, '');
 
 const PUBLIC_STREAM_BASE = (
